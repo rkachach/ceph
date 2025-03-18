@@ -31,6 +31,7 @@ struct OpenedInodesPayload;
 struct ReadIoSizesPayload;
 struct WriteIoSizesPayload;
 struct SubvolumeMetricsPayload;
+struct CopyIoSizesPayload;
 struct UnknownPayload;
 struct AggregatedIOMetrics;
 class MClientMetrics;
@@ -139,6 +140,7 @@ private:
   void handle_payload(Session *session, const ReadIoSizesPayload &payload);
   void handle_payload(Session *session, const WriteIoSizesPayload &payload);
   void handle_payload(Session *session, const SubvolumeMetricsPayload &payload, std::unique_lock<ceph::mutex> &lock_guard);
+  void handle_payload(Session *session, const CopyIoSizesPayload &payload);
   void handle_payload(Session *session, const UnknownPayload &payload);
 
   void set_next_seq(version_t seq);
