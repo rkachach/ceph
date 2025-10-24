@@ -1224,8 +1224,19 @@ Subcommand ``create`` creates pool.
 
 Usage::
 
-    ceph osd pool create <poolname> {<int[0-]>} {<int[0-]>} {replicated|erasure}
-    {<erasure_code_profile>} {<rule>} {<int>} {--autoscale-mode=<on,off,warn>}
+	ceph osd pool create <poolname> {<int[0-]>} {<int[0-]>} {replicated|erasure}
+	{<erasure_code_profile>} {<rule>} {<int>} {--autoscale-mode=<on,off,warn>}
+	{--enable-ec-optimizations}
+
+Subcommand ``migrate`` migrates a pool's RADOS objects to a new pool. The new pool acquires
+the original pool's user-visible name. The original pool is renamed automatically and is by
+default not displayed to the user.
+
+Usage::
+
+	ceph osd pool migrate <poolname> {<int[0-]>} {<int[0-]>} {replicated|erasure}
+	{<erasure_code_profile>} {<rule>} {<int>} {--autoscale-mode=<on,off,warn>}
+	{--enable-ec-optimizations}
 
 Subcommand ``delete`` deletes pool.
 
@@ -1264,7 +1275,10 @@ Subcommand ``ls`` list pools
 
 Usage::
 
-    ceph osd pool ls {detail}
+    ceph osd pool ls {detail} {--show-all}
+
+Display a list of pools. With ``--show-all``, also list migration source pools
+in addition to the migration chain tips.
 
 Subcommand ``mksnap`` makes snapshot <snap> in <pool>.
 
