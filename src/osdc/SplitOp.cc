@@ -38,7 +38,7 @@ constexpr static uint64_t kReplicaMinShardReads = 2;
 void ECSplitOp::init_reference_sub_read() {
   auto &target = orig_op->target;
   shard_id_t primary_shard = target.actual_pgid.shard;
-  
+
   // Search through the acting set to find which index has the primary shard
   // For EC pools, the acting index directly corresponds to the shard
   for (size_t i = 0; i < target.acting.size(); i++) {
@@ -49,7 +49,7 @@ void ECSplitOp::init_reference_sub_read() {
       return;
     }
   }
-  
+
   ldout(cct, DBG_LVL) << __func__ << " WARNING: Could not find primary shard "
                 << (int)primary_shard << " in acting set" << dendl;
   abort = true;
@@ -1006,7 +1006,7 @@ bool SplitOp::create(Objecter::Op *op, Objecter &objecter,
 
   // Populate the target, to extract the acting set from it.
   target.flags &= ~CEPH_OSD_FLAG_BALANCE_READS;
-  objecter._calc_target(&op->target, op);
+  objecter._calc_target(&op->target, op->snapid);
 
   // Initialize reference_sub_read now that acting set is populated
   split_read->init_reference_sub_read();
