@@ -1,13 +1,14 @@
-import { HttpClient } from '@angular/common/http';
+import { HttpClient, HttpResponse } from '@angular/common/http';
 import { Injectable } from '@angular/core';
 
 import { Observable, throwError } from 'rxjs';
 import {
   BwTypeItem,
   NFSBwIopConfig,
-  NFSCluster,
   QOSTypeItem
 } from '~/app/ceph/nfs/models/nfs-cluster-config';
+import { NFSCluster, NFSClusterPayload } from '~/app/ceph/nfs/models/nfs.model';
+
 import { NfsFSAbstractionLayer, SUPPORTED_FSAL } from '~/app/ceph/nfs/models/nfs.fsal';
 import { ApiClient } from '~/app/shared/api/api-client';
 
@@ -131,9 +132,10 @@ export class NfsService extends ApiClient {
     });
   }
 
-  listClusters() {
-    return this.http.get(`${this.apiPath}/cluster`, {
-      headers: { Accept: this.getVersionHeaderValue(0, 1) }
+  listClusters(info = true): Observable<NFSCluster[] | string[]> {
+    return this.http.get<NFSCluster[] | string[]>(`${this.apiPath}/cluster`, {
+      headers: { Accept: this.getVersionHeaderValue(0, 1) },
+      params: { info: String(info) }
     });
   }
 
@@ -166,6 +168,13 @@ export class NfsService extends ApiClient {
     });
   }
 
+  createCluster(request: NFSClusterPayload): Observable<HttpResponse<null>> {
+    return this.http.post<null>(`${this.apiPath}/cluster`, request, {
+      headers: { Accept: this.getVersionHeaderValue(1, 0) },
+      observe: 'response'
+    });
+  }
+
   getClusterBandwidthOpsConfig(clusterId: string) {
     return this.http.get(`${this.apiPath}/cluster/qos/${clusterId}`);
   }
@@ -192,6 +201,13 @@ export class NfsService extends ApiClient {
 
   enableQosOpsForCLuster(obj: NFSBwIopConfig) {
     return this.http.patch(`${this.apiPath}/cluster/qos/ops`, obj, {
+      headers: { Accept: this.getVersionHeaderValue(1, 0) },
+      observe: 'response'
+    });
+  }
+
+  deleteCluster(clusterId: string): Observable<HttpResponse<null>> {
+    return this.http.delete<null>(`${this.apiPath}/cluster/${clusterId}`, {
       headers: { Accept: this.getVersionHeaderValue(1, 0) },
       observe: 'response'
     });

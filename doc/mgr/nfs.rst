@@ -34,7 +34,7 @@ Create NFS Ganesha Cluster
    ceph nfs cluster create <cluster_id> [<placement>] [--ingress] [--virtual_ip <value>] \
           [--ingress-mode {default|keepalive-only|haproxy-standard|haproxy-protocol}] \
           [--ingress-placement <placement>] [--port <int>] \
-          [--enable-rdma] [--rdma_port <int>] [--enable-nfsv3] \
+          [--enable-rdma] [--rdma_port <int>] [--enable-nfsv3] [--networks <value>...] \
           [--clients-per-pool <int>] [-i <spec_file>]
 
 This creates a common recovery pool for all NFS Ganesha daemons, new user based on
@@ -109,6 +109,9 @@ RGW exports are not supported by client-pool mode.
              disruptive. The pool size is part of the generated
              ``ganesha.conf``, so the orchestrator redeploys every NFS daemon
              of the cluster to apply it.
+
+To bind NFS daemons to specific networks, use ``--networks <value>...`` with one or
+more CIDR network subnets (e.g., ``--networks 10.0.0.0/24``).
 
 To deploy NFS with a high-availability front-end (virtual IP and load balancer), add the
 ``--ingress`` flag and specify a virtual IP address. This will deploy a combination

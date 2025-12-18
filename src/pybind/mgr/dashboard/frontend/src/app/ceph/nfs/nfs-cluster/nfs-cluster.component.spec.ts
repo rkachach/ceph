@@ -1,48 +1,49 @@
-import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { configureTestBed } from '~/testing/unit-test-helper';
 import { HttpClientTestingModule } from '@angular/common/http/testing';
-import { CommonModule } from '@angular/common';
-import { NfsClusterComponent } from './nfs-cluster.component';
-import { of } from 'rxjs';
-import { OrchestratorService } from '~/app/shared/api/orchestrator.service';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { of, throwError } from 'rxjs';
+import { take } from 'rxjs/operators';
+
 import { NfsService } from '~/app/shared/api/nfs.service';
-import { AuthStorageService } from '~/app/shared/services/auth-storage.service';
-import { RouterTestingModule } from '@angular/router/testing';
+import { OrchestratorService } from '~/app/shared/api/orchestrator.service';
+import { SharedModule } from '~/app/shared/shared.module';
+import { configureTestBed } from '~/testing/unit-test-helper';
+
+import { NFSCluster, NFSShare } from '../models/nfs.model';
+import { NfsClusterComponent } from './nfs-cluster.component';
 
 describe('NfsClusterComponent', () => {
   let component: NfsClusterComponent;
   let fixture: ComponentFixture<NfsClusterComponent>;
-  let orchestratorService: OrchestratorService;
+  let nfsService: NfsService;
+  let listClustersSpy: jasmine.Spy;
+  let listSpy: jasmine.Spy;
 
   configureTestBed({
     declarations: [NfsClusterComponent],
-    imports: [HttpClientTestingModule, CommonModule, RouterTestingModule],
-    providers: [
-      {
-        provide: OrchestratorService,
-        useValue: {
-          status: jest.fn().mockReturnValue(of({}))
-        }
-      },
-      {
-        provide: NfsService,
-        useValue: {
-          nfsClusterList: jest.fn().mockReturnValue(of([]))
-        }
-      },
-      {
-        provide: AuthStorageService,
-        useValue: {
-          getPermissions: jest.fn().mockReturnValue({ nfs: {} })
-        }
-      }
-    ]
+    imports: [HttpClientTestingModule, SharedModule]
   });
 
   beforeEach(() => {
     fixture = TestBed.createComponent(NfsClusterComponent);
     component = fixture.componentInstance;
-    orchestratorService = TestBed.inject(OrchestratorService);
+    nfsService = TestBed.inject(NfsService);
+    const orchService = TestBed.inject(OrchestratorService);
+    spyOn(orchService, 'status').and.returnValue(of({ available: true, message: '' }));
+    listClustersSpy = spyOn(nfsService, 'listClusters').and.returnValue(
+      of([
+        {
+          name: 'cluster1',
+          backend: [{ hostname: 'host1', ip: '1.2.3.4', status: 'running' }],
+          enable_nfsv3: true
+        }
+      ])
+    );
+    listSpy = spyOn(nfsService, 'list').and.returnValue(
+      of([
+        { cluster_id: 'cluster1', export_id: 1 },
+        { cluster_id: 'cluster1', export_id: 2 }
+      ])
+    );
     fixture.detectChanges();
   });
 
@@ -50,27 +51,197 @@ describe('NfsClusterComponent', () => {
     expect(component).toBeTruthy();
   });
 
-  it('should initialize orchestrator status on init', () => {
-    expect(orchestratorService.status).toHaveBeenCalled();
+  describe('columns', () => {
+    it('should configure columns for Name, Status, Shares and Protocol', () => {
+      expect(component.columns.map((column) => column.name)).toEqual([
+        'Name',
+        'Status',
+        'Shares',
+        'Protocol'
+      ]);
+    });
+
+    it('should bind columns to the expected row properties', () => {
+      expect(component.columns.map((column) => column.prop)).toEqual([
+        'name',
+        'status',
+        'shares',
+        'protocol'
+      ]);
+    });
+
+    it('should render Status with the status class mapping', () => {
+      const statusColumn = component.columns.find((column) => column.prop === 'status');
+      expect(statusColumn.cellTemplate).toBeTruthy();
+      expect(statusColumn.customTemplateConfig.map).toEqual({
+        Running: { class: 'tag-success' },
+        Degraded: { class: 'tag-warning' },
+        Stopped: { class: 'tag-danger' },
+        Unknown: { class: 'tag-default' }
+      });
+    });
   });
 
-  it('should initialize columns on init', () => {
-    expect(component.columns.length).toBeGreaterThan(0);
-  });
+  describe('status and row mapping', () => {
+    async function expectClusterRows(
+      clusters: NFSCluster[],
+      exports: NFSShare[],
+      expected: object[]
+    ) {
+      listClustersSpy.and.returnValue(of(clusters));
+      listSpy.and.returnValue(of(exports));
+      // Re-subscribe so BehaviorSubject emits with the updated spies.
+      const rows = await component.clusters$.pipe(take(1)).toPromise();
+      expect(rows).toEqual(expected.map((row) => jasmine.objectContaining(row)));
+    }
 
-  it('should load data on loadData call', () => {
-    const spy = jest.spyOn(component.subject, 'next');
-    component.loadData();
-    expect(spy).toHaveBeenCalledWith([]);
-  });
+    it('should map cluster rows with status, shares and protocol', async () => {
+      await expectClusterRows(
+        [
+          {
+            name: 'cluster1',
+            backend: [{ hostname: 'host1', ip: '1.2.3.4', status: 'running' }],
+            enable_nfsv3: true
+          } as NFSCluster
+        ],
+        [
+          { cluster_id: 'cluster1', export_id: 1 },
+          { cluster_id: 'cluster1', export_id: 2 }
+        ],
+        [
+          {
+            name: 'cluster1',
+            status: 'Running',
+            shares: 2,
+            protocol: 'NFSv3, NFSv4'
+          }
+        ]
+      );
+    });
 
-  it('should update selection on updateSelection call', () => {
-    const selection = { first: jest.fn() } as any;
-    component.updateSelection(selection);
-    expect(component.selection).toBe(selection);
-  });
+    it('should mark status Running when all backends are running', async () => {
+      await expectClusterRows(
+        [
+          {
+            name: 'cluster1',
+            backend: [
+              { hostname: 'host1', ip: '1.2.3.4', status: 'running' },
+              { hostname: 'host2', ip: '1.2.3.5', status: 'RUNNING' }
+            ]
+          } as NFSCluster
+        ],
+        [],
+        [{ name: 'cluster1', status: 'Running' }]
+      );
+    });
 
-  it('should set table actions on init', () => {
-    expect(component.tableActions.length).toBeGreaterThan(0);
+    it('should mark status Degraded when some backends are running', async () => {
+      await expectClusterRows(
+        [
+          {
+            name: 'cluster1',
+            backend: [
+              { hostname: 'host1', ip: '1.2.3.4', status: 'running' },
+              { hostname: 'host2', ip: '1.2.3.5', status: 'stopped' }
+            ]
+          } as NFSCluster
+        ],
+        [],
+        [{ name: 'cluster1', status: 'Degraded' }]
+      );
+    });
+
+    it('should show a dash when no backends are running', async () => {
+      await expectClusterRows(
+        [
+          {
+            name: 'cluster1',
+            backend: [
+              { hostname: 'host1', ip: '1.2.3.4', status: 'stopped' },
+              { hostname: 'host2', ip: '1.2.3.5', status: 'error' }
+            ]
+          } as NFSCluster
+        ],
+        [],
+        [{ name: 'cluster1', status: '-' }]
+      );
+    });
+
+    it('should show a dash when backends are missing', async () => {
+      await expectClusterRows(
+        [
+          {
+            name: 'cluster1',
+            backend: []
+          } as NFSCluster,
+          {
+            name: 'cluster2'
+          } as NFSCluster
+        ],
+        [],
+        [
+          { name: 'cluster1', status: '-', eventsLink: ['/services', 'nfs.cluster1', 'events'] },
+          { name: 'cluster2', status: '-', eventsLink: ['/services', 'nfs.cluster2', 'events'] }
+        ]
+      );
+    });
+
+    it('should set protocol to NFSv4 when nfsv3 is disabled', async () => {
+      await expectClusterRows(
+        [
+          {
+            name: 'cluster1',
+            backend: [{ hostname: 'host1', ip: '1.2.3.4', status: 'running' }],
+            enable_nfsv3: false
+          } as NFSCluster
+        ],
+        [],
+        [{ name: 'cluster1', protocol: 'NFSv4' }]
+      );
+    });
+
+    it('should count shares per cluster and default to zero', async () => {
+      await expectClusterRows(
+        [
+          {
+            name: 'cluster1',
+            backend: [{ hostname: 'host1', ip: '1.2.3.4', status: 'running' }]
+          } as NFSCluster,
+          {
+            name: 'cluster2',
+            backend: [{ hostname: 'host2', ip: '1.2.3.5', status: 'running' }]
+          } as NFSCluster
+        ],
+        [
+          { cluster_id: 'cluster1', export_id: 1 },
+          { cluster_id: 'cluster1', export_id: 2 },
+          { cluster_id: 'cluster3', export_id: 3 },
+          { export_id: 4 } as NFSShare
+        ],
+        [
+          { name: 'cluster1', shares: 2 },
+          { name: 'cluster2', shares: 0 }
+        ]
+      );
+    });
+
+    it('should return empty rows when listing clusters fails', async () => {
+      listClustersSpy.and.returnValue(throwError(new Error('failed')));
+      const clusters = await component.clusters$.pipe(take(1)).toPromise();
+      expect(clusters).toEqual([]);
+    });
+
+    it('should still map clusters when listing exports fails', async () => {
+      listSpy.and.returnValue(throwError(new Error('failed')));
+      const clusters = await component.clusters$.pipe(take(1)).toPromise();
+      expect(clusters).toEqual([
+        jasmine.objectContaining({
+          name: 'cluster1',
+          status: 'Running',
+          shares: 0,
+          protocol: 'NFSv3, NFSv4'
+        })
+      ]);
+    });
   });
 });

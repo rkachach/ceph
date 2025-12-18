@@ -13,10 +13,13 @@ import { NfsListComponent } from './nfs-list/nfs-list.component';
 import {
   ButtonModule,
   CheckboxModule,
+  ComboBoxModule,
   GridModule,
   IconModule,
   IconService,
   InputModule,
+  LinkModule,
+  NumberModule,
   RadioModule,
   SelectModule,
   TabsModule,
@@ -25,6 +28,7 @@ import {
 
 import Close from '@carbon/icons/es/close/32';
 import { NfsClusterComponent } from './nfs-cluster/nfs-cluster.component';
+import { ClusterModule } from '../cluster/cluster.module';
 import { NfsClusterDetailsComponent } from './nfs-cluster-details/nfs-cluster-details.component';
 import { NfsClusterFormComponent } from './nfs-cluster-form/nfs-cluster-form.component';
 import { NfsRateLimitComponent } from './nfs-rate-limit/nfs-rate-limit.component';
@@ -40,13 +44,17 @@ import { NfsRateLimitComponent } from './nfs-rate-limit/nfs-rate-limit.component
     NgbTooltipModule,
     GridModule,
     TagModule,
+    ComboBoxModule,
     SelectModule,
     InputModule,
+    NumberModule,
     RadioModule,
     CheckboxModule,
     ButtonModule,
     IconModule,
-    TabsModule
+    LinkModule,
+    TabsModule,
+    ClusterModule
   ],
   exports: [
     NfsListComponent,
