@@ -3450,6 +3450,31 @@ TEST_F(OSDMapTest, pgtemp_primaryfirst) {
     }
     ASSERT_TRUE(pool.nonprimary_shards.size() > 0);
     encoded = osdmap.pgtemp_primaryfirst(pool, set);
+    // pgtemp_primaryfirst() stable-partitions shards into "primary-eligible"
+    // (kept first, in their original relative order) then "non-primary"
+    // (kept last, in their original relative order). A stable partition is
+    // a no-op exactly when the range is already partitioned, i.e. no
+    // primary-eligible shard appears after a non-primary one.
+    bool already_partitioned = true;
+    bool seen_nonprimary = false;
+    for (int s = 0; s < pool.size; s++) {
+      if (pool.is_nonprimary_shard(shard_id_t(s))) {
+        seen_nonprimary = true;
+      } else if (seen_nonprimary) {
+        already_partitioned = false;
+        break;
+      }
+    }
+    // There is no per-shard forward-mapping entry point on OSDMap (only the
+    // vector form is used in production), so derive a shard's forward
+    // position from `encoded` directly: since `set` is the identity vector,
+    // shard s ends up at whichever index in `encoded` holds the value s.
+    auto forward_pos = [&](int s) -> shard_id_t {
+      auto it = std::find(encoded.begin(), encoded.end(), s);
+      ceph_assert(it != encoded.end());
+      return shard_id_t(it - encoded.begin());
+    };
+    bool any_nonzero_shard_moved = false;
     for (size_t osd = 0; osd < 6; osd++ ) {
       if (osd < pool.size - pool.nonprimary_shards.size() ) {
 	// primary shards first
@@ -3458,26 +3483,58 @@ TEST_F(OSDMapTest, pgtemp_primaryfirst) {
 	// non-primary shards last
 	ASSERT_TRUE(pool.is_nonprimary_shard(shard_id_t(encoded[osd])));
       }
-      std::cout << osd << " " << seed << " " << osdmap.pgtemp_primaryfirst(pool, pgid, shard_id_t(osd)) << std::endl;
-      // Encode and decode should be equivalent
-      ASSERT_EQ(osdmap.pgtemp_undo_primaryfirst(pool, pgid,
-		  osdmap.pgtemp_primaryfirst(pool, pgid, shard_id_t(osd))),
+      // Per-shard forward position should round-trip through the per-shard
+      // undo transform.
+      ASSERT_EQ(osdmap.pgtemp_undo_primaryfirst(pool, pgid, forward_pos(osd)),
 		shard_id_t(osd));
-      // Shard 0 never changes, seed 62 is a special case because all the other
-      // shards are non-primary
-      if ((osd != 0) && (seed != 62)) {
-	// Encode should be different
-	ASSERT_NE(osdmap.pgtemp_primaryfirst(pool, pgid, shard_id_t(osd)),
-		  shard_id_t(osd));
-      } else {
-	// Encode should not change
-	ASSERT_EQ(osdmap.pgtemp_primaryfirst(pool, pgid, shard_id_t(osd)),
-		  shard_id_t(osd));
+      // Shard 0 is never in nonprimary_shards (seed is always even, so bit 0
+      // is never set -- see the loop above), so it is always in the primary
+      // group and always already first: it never moves.
+      if (osd == 0) {
+        ASSERT_EQ(forward_pos(osd), shard_id_t(osd));
+      } else if (forward_pos(osd) != shard_id_t(osd)) {
+        any_nonzero_shard_moved = true;
       }
     }
+    // Some shard must have moved unless the arrangement was already
+    // partitioned (see already_partitioned above).
+    ASSERT_EQ(any_nonzero_shard_moved, !already_partitioned);
     decoded = osdmap.pgtemp_undo_primaryfirst(pool, pgid, encoded);
     ASSERT_EQ(set, decoded);
   }
+}
+
+// The shard of an op from a pre-Tentacle client comes from the client's map,
+// which can be older than the OSD's: of a pool that has since become smaller,
+// for example by osd pool set num_zones, or that has been deleted
+TEST_F(OSDMapTest, undo_pre_tentacle_primaryfirst) {
+  set_up_map();
+
+  pg_pool_t pool = *osdmap.get_pg_pool(my_ec_pool);
+  pool.size = 3;
+  pool.set_flag(pg_pool_t::FLAG_EC_OPTIMIZATIONS);
+  pool.nonprimary_shards = {shard_id_t(1)};
+  pg_t pgid = osdmap.raw_pg_to_pg(pg_t(0, my_ec_pool));
+  {
+    OSDMap::Incremental inc(osdmap.get_epoch() + 1);
+    inc.new_pools[my_ec_pool] = pool;
+    inc.new_pg_temp[pgid] = mempool::osdmap::vector<int>{0, 2, 1};
+    osdmap.apply_incremental(inc);
+  }
+
+  spg_t spgid(pgid, shard_id_t(1));
+  ASSERT_TRUE(osdmap.undo_pre_tentacle_primaryfirst(&spgid));
+  EXPECT_EQ(shard_id_t(2), spgid.shard);
+  spgid = spg_t(pgid, shard_id_t(4));
+  EXPECT_FALSE(osdmap.undo_pre_tentacle_primaryfirst(&spgid));
+
+  {
+    OSDMap::Incremental inc(osdmap.get_epoch() + 1);
+    inc.old_pools.insert(my_ec_pool);
+    osdmap.apply_incremental(inc);
+  }
+  spgid = spg_t(pgid, shard_id_t(1));
+  EXPECT_FALSE(osdmap.undo_pre_tentacle_primaryfirst(&spgid));
 }
 
 // The full map is written in the format without num_zones until the commit
@@ -3704,6 +3761,68 @@ TEST_F(OSDMapTest, LegacyStretchPoolDecode) {
         EXPECT_EQ(3u, q->get_size());
         EXPECT_EQ(2u, q->get_min_size());
       }
+    }
+  }
+}
+
+// A client without OSD_STRETCH_ZONES works out the shard of an op to an
+// optimized EC pool with pg_temp from the primary's position in primary-first
+// order as if the pool had one zone; the OSD finds the shard that position
+// stands for
+TEST_F(OSDMapTest, UndoPreStretchZonesPrimaryFirst) {
+  set_up_map(18);
+  int64_t pool_id = 100;
+  for (int num_zones : {1, 2, 3}) {
+    for (auto [k, m] : {std::pair{2, 1}, std::pair{4, 2}, std::pair{3, 3}}) {
+      const int size = (k + m) * num_zones;
+      if (size > 18) {
+        continue;
+      }
+      SCOPED_TRACE(::testing::Message() << "k=" << k << " m=" << m
+                                        << " num_zones=" << num_zones);
+      pg_pool_t p;
+      p.type = pg_pool_t::TYPE_ERASURE;
+      p.size = size;
+      p.min_size = k;
+      p.num_zones = num_zones;
+      p.set_flag(pg_pool_t::FLAG_EC_OPTIMIZATIONS);
+      p.set_pg_num(8);
+      p.set_pgp_num(8);
+      for (int z = 0; z < num_zones; ++z) {
+        for (int i = 1; i < k; ++i) {
+          p.nonprimary_shards.insert(shard_id_t(i + (k + m) * z));
+        }
+      }
+      ++pool_id;
+      const pg_t with_temp(0, pool_id);
+      const pg_t without_temp(1, pool_id);
+      OSDMap::Incremental inc(osdmap.get_epoch() + 1);
+      inc.fsid = osdmap.get_fsid();
+      inc.new_pools[pool_id] = p;
+      inc.new_pool_names[pool_id] = "ec" + std::to_string(pool_id);
+      vector<int> temp(size);
+      std::iota(temp.begin(), temp.end(), 0);
+      inc.new_pg_temp[with_temp] =
+        mempool::osdmap::vector<int>(temp.begin(), temp.end());
+      ASSERT_EQ(0, osdmap.apply_incremental(inc));
+      const pg_pool_t *pool = osdmap.get_pg_pool(pool_id);
+      ASSERT_TRUE(pool);
+
+      const int parity = size - p.nonprimary_shards.size() - 1;
+      for (int pos = 1; pos < size; ++pos) {
+        // as an earlier release's Objecter computes it
+        const int sent = pos > parity ? pos - parity : pos + size - parity - 1;
+        spg_t spg(with_temp, shard_id_t(sent));
+        ASSERT_TRUE(osdmap.undo_pre_stretch_zones_primaryfirst(&spg));
+        EXPECT_EQ(osdmap.pgtemp_undo_primaryfirst(*pool, with_temp,
+                                                  shard_id_t(pos)),
+                  spg.shard) << "position " << pos;
+        spg_t untouched(without_temp, shard_id_t(sent));
+        ASSERT_TRUE(osdmap.undo_pre_stretch_zones_primaryfirst(&untouched));
+        EXPECT_EQ(shard_id_t(sent), untouched.shard);
+      }
+      spg_t out_of_range(with_temp, shard_id_t(size));
+      EXPECT_FALSE(osdmap.undo_pre_stretch_zones_primaryfirst(&out_of_range));
     }
   }
 }
