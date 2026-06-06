@@ -10,22 +10,18 @@
       >Hosts List</a
     >
     <ng-template ngbNavContent>
-      <cd-table
-        #table
-        [data]="hosts"
-        [columns]="columns"
-        columnMode="flex"
-        (fetchData)="getHosts($event)"
-        selectionType="single"
-        [searchableObjects]="true"
-        [hasDetails]="hasTableDetails"
-        [serverSide]="true"
-        [count]="count"
-        [maxLimit]="25"
-        (setExpandedRow)="setExpandedRow($event)"
-        (updateSelection)="updateSelection($event)"
-        [toolHeader]="!hideToolHeader"
-      >
+      <cd-table #table
+                [data]="hosts"
+                [columns]="columns"
+                columnMode="flex"
+                (fetchData)="getHosts($event)"
+                selectionType="single"
+                [searchableObjects]="true"
+                [serverSide]="true"
+                [count]="count"
+                [maxLimit]="25"
+                (updateSelection)="updateSelection($event)"
+                [toolHeader]="!hideToolHeader">
         <div class="table-actions">
           <cd-table-actions
             [permission]="permissions.hosts"
@@ -44,12 +40,6 @@
           >
           </cd-table-actions>
         </div>
-        <cd-host-details
-          *cdTableDetail
-          [permissions]="permissions"
-          [selection]="expandedRow"
-        >
-        </cd-host-details>
       </cd-table>
     </ng-template>
   </ng-container>
@@ -95,19 +85,20 @@
   }
 </ng-template>
 
-<ng-template
-  #hostNameTpl
-  let-row="data.row"
->
-  <span data-testid="hostname"> {{ row.hostname }} </span><br />
-  @if (row.addr) {
-    <span
-      class="text-muted fst-italic"
-      data-testid="ip-address"
-    >
-      ({{ row.addr }})
-    </span>
-  }
+<ng-template #hostNameTpl
+             let-row="data.row">
+  <span data-testid="hostname">
+    <a cdsLink
+       [routerLink]="[viewUrl, row.hostname | encodeUri]"
+       (click)="$event.stopPropagation()">
+      {{ row.hostname }}
+    </a>
+  </span><br>
+  <span class="text-muted fst-italic"
+        *ngIf="row.addr"
+        data-testid="ip-address">
+    ({{ row.addr }})
+  </span>
 </ng-template>
 
 <ng-template #maintenanceConfirmTpl>
