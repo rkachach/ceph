@@ -12639,7 +12639,7 @@ next:
       return -rc;
     }
 #else
-    cerr << "ERROR: removing Lua packages in not permitted" << std::endl;
+    cerr << "ERROR: removing Lua packages is not permitted" << std::endl;
     return EPERM;
 #endif
   }
@@ -12659,7 +12659,7 @@ next:
       }
     }
 #else
-    cerr << "ERROR: listing Lua packages in not permitted" << std::endl;
+    cerr << "ERROR: listing Lua packages is not permitted" << std::endl;
     return EPERM;
 #endif
   }
@@ -12672,7 +12672,7 @@ next:
       return rc;
     }
 #else
-    cerr << "ERROR: reloading Lua packages in not permitted" << std::endl;
+    cerr << "ERROR: reloading Lua packages is not permitted" << std::endl;
     return EPERM;
 #endif
   }

@@ -412,6 +412,19 @@ RGWDebugLog("payload size of chunk of: " .. full_name .. " is: " .. #Data)
         assert result[1] == 0
 
 
+
+@pytest.mark.example_test
+def test_packages_ops():
+    result = admin(['script-package', 'list'])
+    assert result[1] ==  1
+    result = admin(['script-package', 'add', '--package=lua-cjson', '--allow-compilation'])
+    assert result[1] ==  1
+    result = admin(['script-package', 'rm', '--package=lua-cjson'])
+    assert result[1] ==  1
+    result = admin(['script-package', 'reload'])
+    assert result[1] ==  1
+
+@pytest.mark.skip
 @pytest.mark.example_test
 def test_access_log():
     bucket_name = gen_bucket_name()

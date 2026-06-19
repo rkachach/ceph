@@ -175,7 +175,7 @@ ceph-mgr-rook \
 ceph-mgr \
 ceph-mon \
 ceph-osd \
-ceph-radosgw lua-devel luarocks \
+ceph-radosgw lua-devel \
 ceph-volume \
 cephfs-mirror \
 cephfs-top \
