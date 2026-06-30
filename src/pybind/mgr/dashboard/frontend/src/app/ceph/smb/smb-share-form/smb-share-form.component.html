@@ -371,37 +371,33 @@
         cdsRow
       >
         <div cdsCol>
-          <cds-number
-            formControlName="read_burst_mult"
-            cdValidate
-            #readBurstRef="cdValidate"
-            label="Read burst mult"
-            i18n-label
-            [min]="10"
-            [max]="100"
-            helperText="Burst multiplier for read operations, allowing temporary bursts above the configured limit."
-            i18n-helperText
-            [invalid]="readBurstRef.isInvalid"
-            invalidText="Value must be between 10 and 100"
-            i18n-invalidText
-          >
+          <cds-number formControlName="read_burst_mult"
+                      cdValidate
+                      #readBurstRef="cdValidate"
+                      label="Read burst mult"
+                      i18n-label
+                      [min]="10"
+                      [max]="100"
+                      helperText="Burst multiplier for read operations, allowing temporary bursts above the configured limit."
+                      i18n-helperText
+                      [invalid]="readBurstRef.isInvalid"
+                      invalidText="Value must be between 10 and 100"
+                      i18n-invalidText>
           </cds-number>
         </div>
         <div cdsCol>
-          <cds-number
-            formControlName="write_burst_mult"
-            cdValidate
-            #writeBurstRef="cdValidate"
-            label="Write burst mult"
-            i18n-label
-            [min]="10"
-            [max]="100"
-            helperText="Burst multiplier for write operations, allowing temporary bursts above the configured limit."
-            i18n-helperText
-            [invalid]="writeBurstRef.isInvalid"
-            invalidText="Value must be between 10 and 100"
-            i18n-invalidText
-          >
+          <cds-number formControlName="write_burst_mult"
+                      cdValidate
+                      #writeBurstRef="cdValidate"
+                      label="Write burst mult"
+                      i18n-label
+                      [min]="10"
+                      [max]="100"
+                      helperText="Burst multiplier for write operations, allowing temporary bursts above the configured limit."
+                      i18n-helperText
+                      [invalid]="writeBurstRef.isInvalid"
+                      invalidText="Value must be between 10 and 100"
+                      i18n-invalidText>
           </cds-number>
         </div>
       </div>
