@@ -154,6 +154,7 @@ import { StorageInsightsModalComponent } from './storage-insights-modal/storage-
 import { StorageInsightsNotificationComponent } from './storage-insights-notification/storage-insights-notification.component';
 import { CallHomeConnectionInfoComponent } from './call-home-connection-info/call-home-connection-info.component';
 import { CallHomeConnectivityStatusComponent } from './call-home-connectivity-status/call-home-connectivity-status.component';
+import { OverviewComponent } from './resource-overview-card/resource-overview-card.component';
 
 @NgModule({
   imports: [
@@ -259,7 +260,8 @@ import { CallHomeConnectivityStatusComponent } from './call-home-connectivity-st
     StorageInsightsModalComponent,
     StorageInsightsNotificationComponent,
     CallHomeConnectionInfoComponent,
-    CallHomeConnectivityStatusComponent
+    CallHomeConnectivityStatusComponent,
+    OverviewComponent
   ],
   providers: [provideCharts(withDefaultRegisterables())],
   exports: [
@@ -312,7 +314,8 @@ import { CallHomeConnectivityStatusComponent } from './call-home-connectivity-st
     CallHomeNotificationComponent,
     StorageInsightsNotificationComponent,
     CallHomeConnectionInfoComponent,
-    CallHomeConnectivityStatusComponent
+    CallHomeConnectivityStatusComponent,
+    OverviewComponent
   ]
 })
 export class ComponentsModule {

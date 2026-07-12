@@ -4,7 +4,10 @@ import { of, throwError } from 'rxjs';
 
 import { HostActionService } from './host-action.service';
 import { HostService } from '~/app/shared/api/host.service';
+<<<<<<< HEAD
 import { ActionLabelsI18n } from '~/app/shared/constants/app.constants';
+=======
+>>>>>>> 64ae10cc7f5 (mgr/dashboard: revamped hosts overview resource page)
 import { NotificationService } from '~/app/shared/services/notification.service';
 import { ModalCdsService } from '~/app/shared/services/modal-cds.service';
 import { TaskWrapperService } from '~/app/shared/services/task-wrapper.service';
@@ -19,7 +22,10 @@ describe('HostActionService', () => {
   let notificationService: NotificationService;
   let cdsModalService: ModalCdsService;
   let taskWrapper: TaskWrapperService;
+<<<<<<< HEAD
   let actionLabels: ActionLabelsI18n;
+=======
+>>>>>>> 64ae10cc7f5 (mgr/dashboard: revamped hosts overview resource page)
 
   const mockHost: Host = {
     hostname: 'test-host',
@@ -68,7 +74,10 @@ describe('HostActionService', () => {
     notificationService = TestBed.inject(NotificationService);
     cdsModalService = TestBed.inject(ModalCdsService);
     taskWrapper = TestBed.inject(TaskWrapperService);
+<<<<<<< HEAD
     actionLabels = TestBed.inject(ActionLabelsI18n);
+=======
+>>>>>>> 64ae10cc7f5 (mgr/dashboard: revamped hosts overview resource page)
   });
 
   afterEach(() => {
@@ -99,7 +108,10 @@ describe('HostActionService', () => {
         // Simulate form submission
         const showCall = (cdsModalService.show as jasmine.Spy).calls.mostRecent();
         const modalConfig = showCall.args[1];
+<<<<<<< HEAD
         expect(modalConfig.submitButtonText).toBe(actionLabels.SAVE_CHANGES);
+=======
+>>>>>>> 64ae10cc7f5 (mgr/dashboard: revamped hosts overview resource page)
         modalConfig.onSubmit({ labels: updatedLabels });
 
         setTimeout(() => {
@@ -114,6 +126,7 @@ describe('HostActionService', () => {
       }, 100);
     });
 
+<<<<<<< HEAD
     it('should set submit button label to Save changes (not Edit Host)', (done) => {
       service.openEditModal(mockHost, () => undefined);
 
@@ -126,6 +139,8 @@ describe('HostActionService', () => {
       }, 100);
     });
 
+=======
+>>>>>>> 64ae10cc7f5 (mgr/dashboard: revamped hosts overview resource page)
     it('should handle empty labels', (done) => {
       const onSuccess = jasmine.createSpy('onSuccess');
       (hostService.getLabels as jasmine.Spy).and.returnValue(of([]));
