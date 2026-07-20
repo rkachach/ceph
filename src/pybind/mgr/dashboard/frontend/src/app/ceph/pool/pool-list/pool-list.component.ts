@@ -25,18 +25,21 @@ import { ErasureCodeProfile } from '~/app/shared/models/erasure-code-profile';
 import { ExecutingTask } from '~/app/shared/models/executing-task';
 import { FinishedTask } from '~/app/shared/models/finished-task';
 import { Permissions } from '~/app/shared/models/permissions';
-import { DimlessPipe } from '~/app/shared/pipes/dimless.pipe';
 import { AuthStorageService } from '~/app/shared/services/auth-storage.service';
 import { TaskListService } from '~/app/shared/services/task-list.service';
 import { TaskWrapperService } from '~/app/shared/services/task-wrapper.service';
 import { URLBuilderService } from '~/app/shared/services/url-builder.service';
-import { Pool, PoolType } from '../pool';
+import { mapPoolApplications, Pool, PoolType, transformPgStatus } from '../pool';
 import { PoolStat, PoolStats } from '../pool-stat';
 import { ModalCdsService } from '~/app/shared/services/modal-cds.service';
 import { DeletionImpact } from '~/app/shared/enum/delete-confirmation-modal-impact.enum';
 
 const BASE_URL = 'pool';
 const POOL_CONFIG = 'mon_allow_pool_delete';
+
+interface PoolTaskMetadata {
+  pool_name: string;
+}
 
 @Component({
   selector: 'cd-pool-list',
@@ -50,28 +53,35 @@ const POOL_CONFIG = 'mon_allow_pool_delete';
 })
 export class PoolListComponent extends ListWithDetails implements OnInit {
   @ViewChild(TableComponent)
-  table: TableComponent;
-  @ViewChild('poolUsageTpl', { static: true })
-  poolUsageTpl: TemplateRef<any>;
+  table!: TableComponent;
+  @ViewChild('poolNameTpl', { static: true })
+  poolNameTpl!: TemplateRef<any>;
 
   @ViewChild('poolConfigurationSourceTpl')
-  poolConfigurationSourceTpl: TemplateRef<any>;
+  poolConfigurationSourceTpl!: TemplateRef<any>;
 
+<<<<<<< HEAD
   @ViewChild('poolEnableTpl', { static: true })
   poolEnableTpl!: TemplateRef<any>;
 
   @ViewChild('poolNoPermsTpl', { static: true })
   poolNoPermsTpl!: TemplateRef<any>;
 
+=======
+>>>>>>> a088b6d5383 (mgr/dashboard: migrated pool table tabs into resource pages)
   pools: Pool[] = [];
   columns: CdTableColumn[] = [];
   selection = new CdTableSelection();
   executingTasks: ExecutingTask[] = [];
   permissions: Permissions;
-  tableActions: CdTableAction[];
+  tableActions: CdTableAction[] = [];
   tableStatus = new TableStatusViewCache();
   cacheTiers: any[] = [];
+<<<<<<< HEAD
   monAllowPoolDelete$ = new BehaviorSubject<boolean>(false);
+=======
+  monAllowPoolDelete = false;
+>>>>>>> a088b6d5383 (mgr/dashboard: migrated pool table tabs into resource pages)
   ecProfileList: ErasureCodeProfile[] = [];
   viewUrl = '/pool/view';
 
@@ -83,7 +93,6 @@ export class PoolListComponent extends ListWithDetails implements OnInit {
     public taskListService: TaskListService,
     private modalService: ModalCdsService,
     private pgCategoryService: PgCategoryService,
-    private dimlessPipe: DimlessPipe,
     private urlBuilder: URLBuilderService,
     private configurationService: ConfigurationService,
     public actionLabels: ActionLabelsI18n
@@ -127,14 +136,12 @@ export class PoolListComponent extends ListWithDetails implements OnInit {
   }
 
   ngOnInit() {
-    const compare = (prop: string, pool1: Pool, pool2: Pool) =>
-      _.get(pool1, prop) > _.get(pool2, prop) ? 1 : -1;
     this.columns = [
       {
         prop: 'pool_name',
         name: $localize`Name`,
         flexGrow: 2,
-        cellTransformation: CellTemplate.executing
+        cellTemplate: this.poolNameTpl
       },
       {
         prop: 'data_protection',
@@ -161,48 +168,6 @@ export class PoolListComponent extends ListWithDetails implements OnInit {
         cellClass: ({ row, column, value }): any => {
           return this.getPgStatusCellClass(row, column, value);
         }
-      },
-      {
-        prop: 'crush_rule',
-        name: $localize`Crush Ruleset`,
-        isHidden: true,
-        flexGrow: 2
-      },
-      {
-        name: $localize`Usage`,
-        prop: 'usage',
-        cellTemplate: this.poolUsageTpl,
-        flexGrow: 1.2
-      },
-      {
-        prop: 'stats.rd_bytes.rates',
-        name: $localize`Read bytes`,
-        comparator: (_valueA: any, _valueB: any, rowA: Pool, rowB: Pool) =>
-          compare('stats.rd_bytes.latest', rowA, rowB),
-        cellTransformation: CellTemplate.sparkline,
-        flexGrow: 1.5
-      },
-      {
-        prop: 'stats.wr_bytes.rates',
-        name: $localize`Write bytes`,
-        comparator: (_valueA: any, _valueB: any, rowA: Pool, rowB: Pool) =>
-          compare('stats.wr_bytes.latest', rowA, rowB),
-        cellTransformation: CellTemplate.sparkline,
-        flexGrow: 1.5
-      },
-      {
-        prop: 'stats.rd.rate',
-        name: $localize`Read ops`,
-        flexGrow: 1,
-        pipe: this.dimlessPipe,
-        cellTransformation: CellTemplate.perSecond
-      },
-      {
-        prop: 'stats.wr.rate',
-        name: $localize`Write ops`,
-        flexGrow: 1,
-        pipe: this.dimlessPipe,
-        cellTransformation: CellTemplate.perSecond
       }
     ];
 
@@ -214,8 +179,8 @@ export class PoolListComponent extends ListWithDetails implements OnInit {
             return this.poolService.getList();
           })
         ),
-      undefined,
-      (pools) => {
+      (resp: Pool[]) => resp,
+      (pools: Pool[]) => {
         this.pools = this.transformPoolsData(pools);
         this.tableStatus = new TableStatusViewCache();
       },
@@ -224,8 +189,8 @@ export class PoolListComponent extends ListWithDetails implements OnInit {
         this.tableStatus = new TableStatusViewCache(ViewCacheStatus.ValueException);
       },
       (task) => task.name.startsWith(`${BASE_URL}/`),
-      (pool, task) => task.metadata['pool_name'] === pool.pool_name,
-      { default: (metadata: any) => new Pool(metadata['pool_name']) }
+      (pool: Pool, task) => (task.metadata as PoolTaskMetadata).pool_name === pool.pool_name,
+      { default: (metadata: PoolTaskMetadata) => new Pool(metadata.pool_name) }
     );
   }
 
@@ -295,7 +260,7 @@ export class PoolListComponent extends ListWithDetails implements OnInit {
     return ecpInfo;
   }
 
-  transformPoolsData(pools: any) {
+  transformPoolsData(pools: Pool[]): Pool[] {
     const requiredStats = [
       'bytes_used',
       'max_avail',
@@ -307,20 +272,15 @@ export class PoolListComponent extends ListWithDetails implements OnInit {
       'wr'
     ];
     const emptyStat: PoolStat = { latest: 0, rate: 0, rates: [] };
-    const applicationLabels: Record<string, string> = {
-      cephfs: $localize`File system`,
-      rbd: $localize`Block`,
-      rgw: $localize`Object`
-    };
 
     _.forEach(pools, (pool: Pool) => {
-      pool['pg_status'] = this.transformPgStatus(pool['pg_status']);
+      pool['pg_status'] = transformPgStatus(pool['pg_status']);
       const stats: PoolStats = {};
       _.forEach(requiredStats, (stat) => {
-        stats[stat] = pool.stats && pool.stats[stat] ? pool.stats[stat] : emptyStat;
+        stats[stat] = pool.stats?.[stat] ? pool.stats[stat] : emptyStat;
       });
       pool['stats'] = stats;
-      pool['usage'] = stats.percent_used.latest;
+      pool['usage'] = stats.percent_used?.latest ?? 0;
 
       if (
         !pool.cdExecuting &&
@@ -330,7 +290,10 @@ export class PoolListComponent extends ListWithDetails implements OnInit {
       }
 
       ['rd_bytes', 'wr_bytes'].forEach((stat) => {
-        pool.stats[stat].rates = pool.stats[stat].rates.map((point: any) => point[1]);
+        const statData = pool.stats?.[stat] || emptyStat;
+        statData.rates = statData.rates.map((point: any) => point[1]);
+        const poolStats = pool.stats || (pool.stats = {} as PoolStats);
+        poolStats[stat] = statData;
       });
       pool.cdIsBinary = true;
 
@@ -342,21 +305,10 @@ export class PoolListComponent extends ListWithDetails implements OnInit {
         pool['data_protection'] = `replica: ×${pool['size']}`;
       }
 
-      pool['application_metadata'] = (pool.application_metadata || []).map(
-        (application: string) => applicationLabels[application] || application
-      );
+      pool['application_metadata'] = mapPoolApplications(pool.application_metadata || []);
     });
 
     return pools;
-  }
-
-  transformPgStatus(pgStatus: any): string {
-    const strings: string[] = [];
-    _.forEach(pgStatus, (count, state) => {
-      strings.push(`${count} ${state}`);
-    });
-
-    return strings.join(', ');
   }
 
   getSelectionTiers() {
