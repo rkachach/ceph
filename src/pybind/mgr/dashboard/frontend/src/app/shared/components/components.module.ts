@@ -43,7 +43,10 @@ import {
   TagModule,
   LinkModule,
   LayerModule,
-  ThemeModule
+  ThemeModule,
+  MenuButtonModule,
+  ContextMenuModule,
+  BreadcrumbModule
 } from 'carbon-components-angular';
 import EditIcon from '@carbon/icons/es/edit/16';
 import CodeIcon from '@carbon/icons/es/code/16';
@@ -145,6 +148,7 @@ import Temperature16 from '@carbon/icons/es/temperature/16';
 
 import { TearsheetStepComponent } from './tearsheet-step/tearsheet-step.component';
 import { PageHeaderComponent } from './page-header/page-header.component';
+import { PageHeaderResourceComponent } from './page-header-resource/page-header-resource.component';
 import { SidebarLayoutComponent } from './sidebar-layout/sidebar-layout.component';
 import { NumberWithUnitComponent } from './number-with-unit/number-with-unit.component';
 import { ProductiveCardComponent } from './productive-card/productive-card.component';
@@ -203,7 +207,10 @@ import { OverviewComponent } from './resource-overview-card/resource-overview-ca
     TagModule,
     LinkModule,
     LayerModule,
-    ThemeModule
+    ThemeModule,
+    MenuButtonModule,
+    ContextMenuModule,
+    BreadcrumbModule
   ],
   declarations: [
     SparklineComponent,
@@ -253,6 +260,7 @@ import { OverviewComponent } from './resource-overview-card/resource-overview-ca
     TearsheetStepComponent,
     PageHeaderComponent,
     ClickableTileComponent,
+    PageHeaderResourceComponent,
     SidebarLayoutComponent,
     NumberWithUnitComponent,
     CallHomeModalComponent,
@@ -307,6 +315,7 @@ import { OverviewComponent } from './resource-overview-card/resource-overview-ca
     TearsheetStepComponent,
     PageHeaderComponent,
     ClickableTileComponent,
+    PageHeaderResourceComponent,
     SidebarLayoutComponent,
     NumberWithUnitComponent,
     ProductiveCardComponent,
