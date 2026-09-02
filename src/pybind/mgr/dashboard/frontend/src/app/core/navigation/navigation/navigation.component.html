@@ -313,93 +313,69 @@
           </cds-sidenav-menu>
         }
         <!-- Object Storage -->
-        @if (permissions.rgw.read && enabledFeature.rgw) {
-          <cds-sidenav-menu
-            title="Object"
-            i18n-title
-            class="nav-item tc_menuitem_rgw"
-          >
-            <svg
-              cdsIcon="object-storage"
-              icon
-              size="20"
-            ></svg>
-            <cds-sidenav-item
-              route="/rgw/overview"
-              title="Overview"
-              i18n-title
-              [useRouter]="true"
-              class="tc_submenuitem tc_submenuitem_rgw_overview"
-              ><span i18n>Overview</span></cds-sidenav-item
-            >
-            <cds-sidenav-item
-              route="/rgw/user"
-              title="User management"
-              i18n-title
-              [useRouter]="true"
-              class="tc_submenuitem tc_submenuitem_rgw_users"
-              ><span i18n>User management</span></cds-sidenav-item
-            >
-            <cds-sidenav-item
-              route="/rgw/bucket"
-              title="Buckets"
-              i18n-title
-              [useRouter]="true"
-              class="tc_submenuitem tc_submenuitem_rgw_buckets"
-              ><span i18n>Buckets</span></cds-sidenav-item
-            >
-            <cds-sidenav-item
-              route="/rgw/destination"
-              [useRouter]="true"
-              title="Notification destination"
-              i18n-title
-              class="tc_submenuitem tc_submenuitem_rgw_notification"
-              ><span i18n>Notification destination</span></cds-sidenav-item
-            >
-            <cds-sidenav-item
-              route="/rgw/storage-class"
-              title="Storage class"
-              i18n-title
-              [useRouter]="true"
-              class="tc_submenuitem tc_submenuitem_rgw_storage_class"
-              ><span i18n>Storage class</span></cds-sidenav-item
-            >
-            <cds-sidenav-item
-              route="/rgw/multisite"
-              title="Multi-site"
-              i18n-title
-              [useRouter]="true"
-              class="tc_submenuitem tc_submenuitem_rgw_multi-site"
-              ><span i18n>Multi-site</span></cds-sidenav-item
-            >
-            <cds-sidenav-item
-              route="/rgw/daemon"
-              title="Gateways"
-              i18n-title
-              [useRouter]="true"
-              class="tc_submenuitem tc_submenuitem_rgw_daemons"
-              ><span i18n>Gateways</span></cds-sidenav-item
-            >
-            @if (permissions.nfs.read && enabledFeature.nfs) {
-              <cds-sidenav-item
-                route="/rgw/nfs"
-                [useRouter]="true"
-                title="NFS"
-                i18n-title
-                class="tc_submenuitem tc_submenuitem_rgw_nfs"
-                ><span i18n>NFS</span></cds-sidenav-item
-              >
-            }
-            <cds-sidenav-item
-              route="/rgw/configuration"
-              [useRouter]="true"
-              title="Configuration"
-              i18n-title
-              class="tc_submenuitem tc_submenuitem_rgw_configuration"
-              ><span i18n>Configuration</span></cds-sidenav-item
-            >
-          </cds-sidenav-menu>
-        }
+          @if (permissions.rgw.read && enabledFeature.rgw) {
+        <cds-sidenav-menu title="Object"
+                          i18n-title
+                          class="nav-item tc_menuitem_rgw">
+          <svg cdsIcon="object-storage"
+               icon
+               size="20"></svg>
+          <cds-sidenav-item route="/rgw/overview"
+                            title="Overview"
+                            i18n-title
+                            [useRouter]="true"
+                            class="tc_submenuitem tc_submenuitem_rgw_overview"><span i18n>Overview</span></cds-sidenav-item>
+          <cds-sidenav-item route="/rgw/user"
+                            title="User management"
+                            i18n-title
+                            [useRouter]="true"
+                            class="tc_submenuitem tc_submenuitem_rgw_users"><span i18n>User management</span></cds-sidenav-item>
+          <cds-sidenav-item route="/rgw/bucket"
+                            title="Buckets"
+                            i18n-title
+                            [useRouter]="true"
+                            class="tc_submenuitem tc_submenuitem_rgw_buckets"><span i18n>Buckets</span></cds-sidenav-item>
+          <cds-sidenav-item route="/rgw/destination"
+                            [useRouter]="true"
+                            title="Notification destination"
+                            i18n-title
+                            class="tc_submenuitem tc_submenuitem_rgw_notification"><span i18n>Notification destination</span></cds-sidenav-item>
+          <cds-sidenav-item route="/rgw/storage-class"
+                            title="Storage class"
+                            i18n-title
+                            [useRouter]="true"
+                            class="tc_submenuitem tc_submenuitem_rgw_storage_class"><span i18n>Storage class</span></cds-sidenav-item>
+          <cds-sidenav-item route="/rgw/multisite"
+                            title="Multi-site"
+                            i18n-title
+                            [useRouter]="true"
+                            class="tc_submenuitem tc_submenuitem_rgw_multi-site"><span i18n>Multi-site</span></cds-sidenav-item>
+          <cds-sidenav-item route="/rgw/daemon"
+                            title="Gateways"
+                            i18n-title
+                            [useRouter]="true"
+                            class="tc_submenuitem tc_submenuitem_rgw_daemons"><span i18n>Gateways</span></cds-sidenav-item>
+          @if (permissions.nfs.read && enabledFeature.nfs) {
+          <cds-sidenav-item route="/rgw/nfs"
+                            [useRouter]="true"
+                            title="NFS"
+                            i18n-title
+                            class="tc_submenuitem tc_submenuitem_rgw_nfs"><span i18n>NFS</span></cds-sidenav-item>
+          }                  
+          @if (permissions?.smb?.read) {
+          <cds-sidenav-item route="/rgw/smb"
+                            [useRouter]="true"
+                            title="SMB"
+                            i18n-title
+                            class="tc_submenuitem tc_submenuitem_rgw_smb"><span i18n>SMB</span></cds-sidenav-item>
+          }                  
+          <cds-sidenav-item route="/rgw/configuration"
+                            [useRouter]="true"
+                            title="Configuration"
+                            i18n-title
+                            class="tc_submenuitem tc_submenuitem_rgw_configuration"><span i18n>Configuration</span></cds-sidenav-item>
+        </cds-sidenav-menu>
+      }
         <!-- Filesystem -->
         @if (
           (permissions.nfs.read && enabledFeature.nfs) ||
