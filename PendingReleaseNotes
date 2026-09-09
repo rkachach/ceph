@@ -1,4 +1,15 @@
 * DASHBOARD: Added support for RGW zonegroup hostnames and wildcard certificates for virtual-host-style bucket access
+
+* RBD: The ``schedule_time`` field in the output of
+  ``rbd mirror snapshot schedule status`` and
+  ``rbd trash purge schedule status`` has been renamed to
+  ``next_scheduled_time``. Scripts or tools that parse this output
+  must be updated accordingly.
+* RBD: The ``rbd mirror snapshot schedule add`` and
+  ``rbd trash purge schedule add`` commands now accept a ``w`` suffix to
+  specify the schedule interval in weeks (e.g. ``2w``), in addition to the
+  existing ``d``, ``h``, and ``m`` suffixes.
+
 * RADOS: PG autoscaler allows overlapping roots. Each root receives a PG target based
   on its OSDs, with OSDs shared across multiple roots contributing proportionally
   less to each root's allocation.

@@ -89,7 +89,7 @@ public:
     f->open_array_section("scheduled_groups");
     for (auto &group : scheduled_groups) {
       f->open_object_section("group");
-      f->dump_string("schedule_time", group.first);
+      f->dump_string("next_scheduled_time", group.first);
       f->dump_string("group", group.second);
       f->close_section(); // group
     }
@@ -105,7 +105,7 @@ private:
 
 std::ostream& operator<<(std::ostream& os, ScheduleStatus &s) {
   TextTable tbl;
-  tbl.define_column("SCHEDULE TIME", TextTable::LEFT, TextTable::LEFT);
+  tbl.define_column("NEXT SCHEDULED TIME", TextTable::LEFT, TextTable::LEFT);
   tbl.define_column("GROUP", TextTable::LEFT, TextTable::LEFT);
 
   for (auto &[schedule_time, group] : s.scheduled_groups) {
