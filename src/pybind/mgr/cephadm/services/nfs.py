@@ -518,7 +518,7 @@ class NFSService(CephService):
         else:
             logger.debug("using haproxy bind address: %r", bind_addr)
 
-        if nfs_spec.enable_rdma:
+        if spec.enable_rdma:
             self._validate_rdma_support(host, bind_addr)
 
         if spec.enable_nfs_metrics and monitoring_ip:
@@ -600,7 +600,8 @@ class NFSService(CephService):
                     if spec.client_object_cache_max_dirty is not None else None
                 ),
                 "mem_stats_disable": spec.mem_stats_disable,
-                "ceph_nodeid": daemon_id
+                "ceph_nodeid": daemon_id,
+                "clients_per_pool": spec.clients_per_pool,
             }
             if spec.enable_haproxy_protocol:
                 context["haproxy_hosts"] = self._haproxy_hosts()

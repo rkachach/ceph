@@ -246,6 +246,7 @@ class Module(orchestrator.OrchestratorClientMixin, MgrModule):
                                 bind_addrs: Optional[str] = None,
                                 monitoring_addrs: Optional[str] = None,
                                 monitoring_port: Optional[int] = None,
+                                clients_per_pool: Optional[int] = None,
                                 inbuf: Optional[str] = None
                                 ) -> None:
         """Create an NFS Cluster"""
@@ -307,7 +308,8 @@ class Module(orchestrator.OrchestratorClientMixin, MgrModule):
                                            rdma_port=rdma_port,
                                            enable_virtual_server=enable_virtual_server,
                                            kmip_cert=kmip_cert, kmip_key=kmip_key,
-                                           kmip_ca_cert=kmip_ca_cert, kmip_host_list=kmip_host_list)
+                                           kmip_ca_cert=kmip_ca_cert, kmip_host_list=kmip_host_list,
+                                           clients_per_pool=clients_per_pool)
 
     @NFSCLICommand('nfs cluster rm', perm='rw')
     @object_format.EmptyResponder()

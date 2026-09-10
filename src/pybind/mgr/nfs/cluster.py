@@ -26,7 +26,8 @@ from .utils import (
     USER_CONF_PREFIX,
     qos_conf_obj_name,
     normalize_auth_entity,
-    entity_belongs_to_nfs_cluster)
+    entity_belongs_to_nfs_cluster,
+    get_nfs_spec_for_cluster)
 from .rados_utils import NFSRados
 
 if TYPE_CHECKING:
@@ -332,6 +333,7 @@ class NFSCluster:
             ip_addrs: Optional[Dict[str, str]] = None,
             monitoring_ip_addrs: Optional[Dict[str, str]] = None,
             monitoring_port: Optional[int] = None,
+            clients_per_pool: Optional[int] = None,
     ) -> None:
         if not port:
             port = 2049   # default nfs port
@@ -385,7 +387,8 @@ class NFSCluster:
                                   kmip_host_list=kmip_host_list,
                                   ip_addrs=ip_addrs,
                                   monitoring_ip_addrs=monitoring_ip_addrs,
-                                  monitoring_port=monitoring_port)
+                                  monitoring_port=monitoring_port,
+                                  clients_per_pool=clients_per_pool)
             completion = self.mgr.apply_nfs(spec)
             orchestrator.raise_if_exception(completion)
             ispec = IngressSpec(service_type='ingress',
@@ -424,7 +427,8 @@ class NFSCluster:
                                   kmip_host_list=kmip_host_list,
                                   ip_addrs=ip_addrs,
                                   monitoring_ip_addrs=monitoring_ip_addrs,
-                                  monitoring_port=monitoring_port)
+                                  monitoring_port=monitoring_port,
+                                  clients_per_pool=clients_per_pool)
             completion = self.mgr.apply_nfs(spec)
             orchestrator.raise_if_exception(completion)
         log.debug("Successfully deployed nfs daemons with cluster id %s and placement %s",
@@ -472,6 +476,7 @@ class NFSCluster:
             ip_addrs: Optional[Dict[str, str]] = None,
             monitoring_ip_addrs: Optional[Dict[str, str]] = None,
             monitoring_port: Optional[int] = None,
+            clients_per_pool: Optional[int] = None,
     ) -> None:
         try:
             if virtual_ip:
@@ -521,7 +526,8 @@ class NFSCluster:
                     kmip_host_list=kmip_host_list,
                     ip_addrs=ip_addrs,
                     monitoring_ip_addrs=monitoring_ip_addrs,
-                    monitoring_port=monitoring_port
+                    monitoring_port=monitoring_port,
+                    clients_per_pool=clients_per_pool
                 )
                 return
             raise NonFatalError(f"{cluster_id} cluster already exists")
@@ -642,9 +648,12 @@ class NFSCluster:
 
             updated_exports: List[str] = []
             if export_entities:
-                updated_exports = self.mgr.export_mgr.refresh_export_keys(
-                    cluster_id, export_entities
-                )
+                try:
+                    updated_exports = self.mgr.export_mgr.refresh_export_keys(
+                        cluster_id, export_entities
+                    )
+                except Exception:
+                    log.exception("Failed to refresh exports of cluster %s", cluster_id)
 
             service_redeployed = False
             if daemon_entities:
@@ -766,8 +775,15 @@ class NFSCluster:
         # Determine deployment type based on ingress configuration and actual daemon count
         deployment_type = "standalone"
         placement = None
+        clients_per_pool = None
 
-        # Get NFS service spec for placement information first
+        # Use live describe_service output, not export matching, for the current cluster config.
+        nfs_spec = get_nfs_spec_for_cluster(self.mgr, cluster_id)
+        if nfs_spec:
+            placement = nfs_spec.placement
+            clients_per_pool = getattr(nfs_spec, 'clients_per_pool', None)
+
+        # Read the live NFS service spec from the orchestrator to reflect the current cluster config.
         nfs_sc = self.mgr.describe_service(
             service_type='nfs',
             service_name=f'nfs.{cluster_id}'
@@ -804,6 +820,8 @@ class NFSCluster:
             r['port'] = ingress_port
         if monitor_port is not None:
             r['monitor_port'] = monitor_port
+        if clients_per_pool is not None:
+            r['clients_per_pool'] = clients_per_pool
 
         log.debug("Successfully fetched %s info: %s", cluster_id, r)
         return r
