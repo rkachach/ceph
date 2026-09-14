@@ -46,6 +46,7 @@ from mgr_util import format_bytes
 from cephadm.services.service_registry import service_registry
 from cephadm.services.nfs import NFSService
 from cephadm.services.ingress import IngressService
+from cephadm.services.nvmeof import NvmeofService
 
 from . import utils
 from . import exchange
@@ -1730,6 +1731,7 @@ class CephadmServe:
         # host -> action -> daemons
         parallel_unit_actions_by_host: Dict[str, Dict[str, List[UnitActionEntry]]] = defaultdict(lambda: defaultdict(list))
         serial_actions: List[Tuple[orchestrator.DaemonDescription, CephadmDaemonDeploySpec, str, Optional[ServiceSpec], Dict[str, Any]]] = []
+        nvmeof_redeploy_groups: Set[Tuple[str, str]] = set()
         for dd in daemons:
             spec = self.mgr.spec_store.active_specs.get(dd.service_name(), None)
             assert dd.hostname is not None
@@ -1845,6 +1847,7 @@ class CephadmServe:
                     self.mgr.events.for_daemon_from_exception(dd.name(), e)
                     daemons_post.pop(dd.daemon_type, None)
                     continue
+
                 reconfig_extras: Dict[str, Any] = {}
                 if skip_restart_for_reconfig:
                     reconfig_extras['skip_restart_for_reconfig'] = True
@@ -1856,7 +1859,19 @@ class CephadmServe:
                 if (
                     last_config
                     and action in ('redeploy', 'reconfig', *utils.UNIT_ACTIONS)
-                    and self._should_parallelize_daemon_action(dd, spec, deps, last_deps, action)
+                    and not (
+                        dd.daemon_type == 'nvmeof'
+                        and (
+                            action == 'redeploy'
+                            or (
+                                action == 'reconfig'
+                                and not skip_restart_for_reconfig
+                            )
+                        )
+                    )
+                    and self._should_parallelize_daemon_action(
+                        dd, spec, deps, last_deps, action
+                    )
                 ):
                     if action in ('redeploy', 'reconfig'):
                         svc_type = spec.service_type if spec else daemon_type_to_service(daemon_spec.daemon_type)
@@ -1982,11 +1997,93 @@ class CephadmServe:
                         action, dd.name(), r.stderr,
                     )
                     return
+            nvmeof_redeploy_group = None
+            nvmeof_gateway_disabled = False
+            nvmeof_service: Optional[NvmeofService] = None
+
+            if (
+                dd.daemon_type == 'nvmeof'
+                and (
+                    action == 'redeploy'
+                    or (
+                        action == 'reconfig'
+                        and not reconfig_extras.get(
+                            'skip_restart_for_reconfig',
+                            False,
+                        )
+                    )
+                )
+            ):
+                scheduled_action = (
+                    self.mgr.cache.get_scheduled_daemon_action(
+                        dd.hostname,
+                        dd.name(),
+                    )
+                )
+
+                scheduled_action_force = (
+                    self.mgr.cache.get_scheduled_daemon_action_force(
+                        dd.hostname,
+                        dd.name(),
+                    )
+                )
+
+                forced_redeploy = (
+                    scheduled_action == 'redeploy'
+                    and scheduled_action_force
+                )
+
+                nvmeof_service = cast(
+                    NvmeofService,
+                    service_registry.get_service('nvmeof'),
+                )
+
+                (
+                    r,
+                    nvmeof_redeploy_group,
+                    nvmeof_gateway_disabled,
+                ) = nvmeof_service.ok_to_redeploy(
+                    dd,
+                    nvmeof_redeploy_groups,
+                    force=forced_redeploy,
+                )
+
+                if r.retval:
+                    self.log.info(
+                        'Delaying %s of %s: %s',
+                        action,
+                        dd.name(),
+                        r.stderr,
+                    )
+                    return
             try:
                 self.mgr._daemon_action(daemon_spec, action=action, spec=spec, **reconfig_extras)
+                if nvmeof_redeploy_group is not None:
+                    nvmeof_redeploy_groups.add(
+                        nvmeof_redeploy_group
+                    )
 
                 if self.mgr.cache.rm_scheduled_daemon_action(dd.hostname, dd.name()):
                     self.mgr.cache.save_host(dd.hostname)
+                if nvmeof_gateway_disabled:
+                    assert nvmeof_service is not None
+
+                    enable_result = nvmeof_service.enable_gateway(dd)
+
+                    if enable_result.retval:
+                        gateway_spec = nvmeof_service._get_gateway_spec(dd)
+                        assert gateway_spec is not None
+
+                        gw_id = nvmeof_service._gateway_id(dd)
+
+                        raise OrchestratorError(
+                            f'Failed to re-enable NVMe-oF gateway {dd.name()} '
+                            f'after {action}: {enable_result.stderr}. '
+                            f'Gateway {gw_id} remains administratively disabled. '
+                            f'You can enable it manually by running: '
+                            f'ceph nvme-gw enable {gw_id} '
+                            f'{gateway_spec.pool} {gateway_spec.group}'
+                        )
             except OrchestratorError as e:
                 self.log.exception(e)
                 self.mgr.events.from_orch_error(e)
