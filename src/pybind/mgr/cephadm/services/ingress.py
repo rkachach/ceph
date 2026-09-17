@@ -187,6 +187,20 @@ class IngressService(CephService):
         deps.append(f'haproxy_log_target: {ingress_spec.haproxy_log_target}')
         deps.append(f'haproxy_log_level: {ingress_spec.haproxy_log_level}')
 
+        if ingress_spec.monitor_ssl:
+            deps.append(f'monitor_cert_source: {ingress_spec.monitor_cert_source}')
+            if (
+                ingress_spec.monitor_cert_source != MonitorCertSource.REUSE_SERVICE_CERT.value
+                and ingress_spec.monitor_ssl_cert
+                and ingress_spec.monitor_ssl_key
+            ):
+                deps.append(
+                    f'monitor_ssl_cert: {utils.config_hash(ingress_spec.monitor_ssl_cert)}'
+                )
+                deps.append(
+                    f'monitor_ssl_key: {utils.config_hash(ingress_spec.monitor_ssl_key)}'
+                )
+
         return sorted(deps)
 
     def haproxy_generate_config(
