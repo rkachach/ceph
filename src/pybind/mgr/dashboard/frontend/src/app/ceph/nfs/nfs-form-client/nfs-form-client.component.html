@@ -21,7 +21,7 @@
     }
 
     <ng-container formArrayName="clients">
-      @for (item of clientsFormArray.controls; track trackByFn(index, item); let index = $index) {
+      @for (item of clientsFormArray.controls; track trackByFn(index); let index = $index) {
         <div>
           <div [formGroup]="item">
             <h6>
