@@ -217,7 +217,7 @@ class CephNvmeof(ContainerDaemonForm):
             self.files['ceph-nvmeof.legacy.conf'] = self.files['ceph-nvmeof.conf']
 
         if 'encryption_key' not in self.files:
-            Path(encryption_key_path).unlink(missing_ok=True)
+            (Path(data_dir) / 'encryption_key').unlink(missing_ok=True)
 
         # populate files from the config-json
         populate_files(data_dir, self.files, uid, gid)
