@@ -2829,7 +2829,9 @@ class IngressSpec(ServiceSpec):
                  haproxy_qat_support: bool = False,
                  generate_cert: Optional[bool] = False,
                  verify_backend_ssl_cert: bool = False,
-                 verification_ca_cert: Optional[str] = None
+                 verification_ca_cert: Optional[str] = None,
+                 haproxy_log_target: Optional[str] = 'journald',
+                 haproxy_log_level: Optional[str] = 'info'
                  ):
         assert service_type == 'ingress'
 
@@ -2880,6 +2882,20 @@ class IngressSpec(ServiceSpec):
         self.generate_cert = generate_cert
         self.verify_backend_ssl_cert = verify_backend_ssl_cert
         self.verification_ca_cert = verification_ca_cert
+        self.haproxy_log_target = self._normalize_log_option(
+            haproxy_log_target, 'journald', 'haproxy_log_target')
+        self.haproxy_log_level = self._normalize_log_option(
+            haproxy_log_level, 'info', 'haproxy_log_level')
+
+    @staticmethod
+    def _normalize_log_option(value: Any, default: str, field_name: str) -> str:
+        # Apply the default only when the value is unset (None, or an empty or
+        # whitespace-only string). A non-string value is a user error.
+        if value is None:
+            return default
+        if not isinstance(value, str):
+            raise SpecValidationError(f'{field_name} must be a string')
+        return value.strip().lower() or default
 
     def get_port_start(self) -> List[int]:
         ports = []
@@ -2971,6 +2987,10 @@ class IngressSpec(ServiceSpec):
                                       'the backend service, or setting the "verification_ca_cert" '
                                       'field to be the ca cert used to sign the cert being used '
                                       'by the backend service.')
+
+        verify_enum(self.haproxy_log_target, 'haproxy_log_target', ['journald', 'none'])
+        verify_enum(self.haproxy_log_level, 'haproxy_log_level',
+                    ['debug', 'info', 'notice', 'warning', 'err'])
 
 
 yaml.add_representer(IngressSpec, ServiceSpec.yaml_representer)
