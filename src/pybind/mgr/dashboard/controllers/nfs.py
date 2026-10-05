@@ -1,3 +1,4 @@
+import errno
 import json
 import logging
 import os
@@ -6,6 +7,7 @@ from typing import Any, Dict, List, Optional, Union
 
 import cephfs
 from mgr_module import NFS_GANESHA_SUPPORTED_FSALS
+from object_format import ErrorResponse
 
 from .. import mgr
 from ..security import Scope
@@ -90,6 +92,7 @@ CLUSTER_SCHEMA = {
         'count': (int, 'Number of daemons', True),
         'label': (str, 'Host label', True)
     }, 'Orchestrator placement specification'),
+    'enable_nfsv3': (bool, 'Whether NFSv3 is enabled for the cluster', True),
     'enable_rdma': (bool, 'Whether RDMA transport is enabled for the cluster', True),
     'error': (str, 'Error encountered while fetching the cluster info', True),
     'ingress_mode': (str, 'Ingress mode', True),
@@ -136,6 +139,12 @@ class NFSGaneshaCluster(RESTController):
 
     @ReadPermission
     @RESTController.MethodMap(version=APIVersion.EXPERIMENTAL)
+    @EndpointDoc("List NFS-Ganesha clusters",
+                 parameters={
+                     'info': (bool, 'If true, return detailed cluster info including '
+                              'backends, placement, enable_nfsv3, and enable_rdma')
+                 },
+                 responses={200: [CLUSTER_SCHEMA]})
     def list(self, info: Optional[bool] = False):
         if str_to_bool(info):
             cluster_info = mgr.remote('nfs', 'cluster_info')
@@ -204,6 +213,24 @@ class NFSGaneshaCluster(RESTController):
         if max_client_iops:
             obj['max_client_iops'] = max_client_iops
         return mgr.remote('nfs', 'enable_cluster_qos_ops', cluster_id, qos_type, **obj)
+
+    @ReadPermission
+    @RESTController.MethodMap(version=APIVersion.EXPERIMENTAL)
+    @EndpointDoc("Get a single NFS-Ganesha cluster",
+                 parameters={
+                     'cluster_id': (str, 'Cluster identifier')
+                 },
+                 responses={200: CLUSTER_SCHEMA})
+    def get(self, cluster_id: str) -> Optional[Dict[str, Any]]:
+        try:
+            info = mgr.remote('nfs', 'cluster_info', cluster_id)
+        except ErrorResponse as exc:
+            if exc.errno != errno.ENOENT:
+                raise
+            return None
+        if not info or cluster_id not in info:
+            return None
+        return {"name": cluster_id, **info[cluster_id]}
 
     @raise_on_failure
     @CreatePermission

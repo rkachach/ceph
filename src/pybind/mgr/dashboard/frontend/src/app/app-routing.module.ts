@@ -29,8 +29,6 @@ import { SilenceListComponent } from './ceph/cluster/prometheus/silence-list/sil
 import { ServiceFormComponent } from './ceph/cluster/services/service-form/service-form.component';
 import { ServicesComponent } from './ceph/cluster/services/services.component';
 import { TelemetryComponent } from './ceph/cluster/telemetry/telemetry.component';
-import { NfsFormComponent } from './ceph/nfs/nfs-form/nfs-form.component';
-import { NfsClusterFormComponent } from './ceph/nfs/nfs-cluster-form/nfs-cluster-form.component';
 import { PerformanceCounterComponent } from './ceph/performance-counter/performance-counter/performance-counter.component';
 import { LoginPasswordFormComponent } from './core/auth/login-password-form/login-password-form.component';
 import { LoginComponent } from './core/auth/login/login.component';
@@ -59,14 +57,13 @@ import { CephfsVolumeFormComponent } from './ceph/cephfs/cephfs-form/cephfs-form
 import { UpgradeProgressComponent } from './ceph/cluster/upgrade/upgrade-progress/upgrade-progress.component';
 import { MultiClusterComponent } from './ceph/cluster/multi-cluster/multi-cluster.component';
 import { MultiClusterListComponent } from './ceph/cluster/multi-cluster/multi-cluster-list/multi-cluster-list.component';
-import { NfsClusterComponent } from './ceph/nfs/nfs-cluster/nfs-cluster.component';
 import { smbParentRoute } from './ceph/smb/smb.routes';
+import { nfsParentRoute } from './ceph/nfs/nfs.routes';
 import { MultiClusterFormComponent } from './ceph/cluster/multi-cluster/multi-cluster-form/multi-cluster-form.component';
 import { CephfsMirroringListComponent } from './ceph/cephfs/cephfs-mirroring-list/cephfs-mirroring-list.component';
 import { NotificationsPageComponent } from './core/navigation/notification-panel/notifications-page/notifications-page.component';
 import { CephfsMirroringErrorComponent } from './ceph/cephfs/cephfs-mirroring-error/cephfs-mirroring-error.component';
 import { OverviewComponent } from './ceph/overview/overview.component';
-import { NfsClusterFormComponent } from './ceph/nfs/nfs-cluster-form/nfs-cluster-form.component';
 import { CephfsAddMirroringPathComponent } from './ceph/cephfs/cephfs-add-mirroring-path/cephfs-add-mirroring-path.component';
 import { CephfsMirroringFsTabsComponent } from './ceph/cephfs/cephfs-mirroring-fs-tabs/cephfs-mirroring-fs-tabs.component';
 import { CephfsMirroringFsOverviewComponent } from './ceph/cephfs/cephfs-mirroring-fs-overview/cephfs-mirroring-fs-overview.component';
@@ -528,54 +525,7 @@ const routes: Routes = [
               }
             ]
           },
-          {
-            path: 'nfs',
-            canActivateChild: [FeatureTogglesGuardService, ModuleStatusGuardService],
-            data: {
-              moduleStatusGuardConfig: {
-                uiApiPath: 'nfs-ganesha',
-                redirectTo: 'error',
-                section: 'nfs-ganesha',
-                section_info: 'NFS GANESHA',
-                header: 'NFS-Ganesha is not configured'
-              },
-              breadcrumbs: 'File/NFS'
-            },
-            children: [
-              { path: '', component: NfsClusterComponent },
-              {
-                path: `${URLVerbs.EDIT}/:cluster_id`,
-                component: NfsClusterFormComponent,
-                data: { breadcrumbs: ActionLabels.EDIT }
-              },
-              {
-                path: 'cluster',
-                children: [
-                  { path: '', component: NfsClusterComponent },
-                  {
-                    path: `${URLVerbs.CREATE}`,
-                    component: NfsClusterFormComponent,
-                    data: { breadcrumbs: ActionLabels.CREATE }
-                  }
-                ]
-              },
-              {
-                path: `${URLVerbs.CREATE}/:fs_name/:subvolume_group`,
-                component: NfsFormComponent,
-                data: { breadcrumbs: ActionLabels.CREATE }
-              },
-              {
-                path: `${URLVerbs.CREATE}/:cluster_id`,
-                component: NfsFormComponent,
-                data: { breadcrumbs: ActionLabels.CREATE }
-              },
-              {
-                path: `${URLVerbs.EDIT}/:cluster_id/:export_id`,
-                component: NfsFormComponent,
-                data: { breadcrumbs: ActionLabels.EDIT }
-              }
-            ]
-          },
+          nfsParentRoute(false, 'File/NFS'),
           smbParentRoute(false, 'File/SMB')
         ]
       },
