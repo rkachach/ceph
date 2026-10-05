@@ -240,6 +240,7 @@ public:
   std::optional<int> migration_pg_num;
   int initial_migration_delay;
   std::thread pool_migration_thread;
+  std::string crush_location;
 
   RadosTestContext(const std::string &pool_name,
 		   int max_in_flight,
@@ -261,6 +262,7 @@ public:
 		   const int migration_interval,
 		   std::optional<int> migration_pg_num,
 		   int initial_migration_delay,
+		   std::string crush_location = "",
 		   const char *id = 0) :
     pool_obj_cont(),
     current_snap(0),
@@ -287,7 +289,8 @@ public:
     migration_ec_opts(migration_ec_opts),
     migration_interval(migration_interval),
     migration_pg_num(migration_pg_num),
-    initial_migration_delay(initial_migration_delay)
+    initial_migration_delay(initial_migration_delay),
+    crush_location(std::move(crush_location))
     {
       timestamp = _timestamp;
     }
@@ -303,6 +306,14 @@ public:
     r = rados.conf_parse_env(NULL);
     if (r < 0)
       return r;
+    if (!crush_location.empty()) {
+      r = rados.conf_set("crush_location", crush_location.c_str());
+      if (r < 0) {
+        std::cerr << "Warning: failed to set crush_location '"
+                  << crush_location << "': " << cpp_strerror(r) << std::endl;
+        // Non-fatal: zone filtering will be disabled (index stays -1).
+      }
+    }
     r = rados.connect();
     if (r < 0)
       return r;
