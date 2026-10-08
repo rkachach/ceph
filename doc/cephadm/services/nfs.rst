@@ -223,6 +223,44 @@ These values are converted to bytes when written into a ``CEPH`` block in
 ``ganesha.conf`` (as ``client_oc``, ``client_oc_size``, and
 ``client_oc_max_dirty``) when object caching is enabled.
 
+Conditional Logging
+-------------------
+
+Conditional logging lets users raise or lower log levels for selected clients
+and/or exports, without changing the global log levels used for other traffic.
+It is handy for debugging a single client or export on a busy server.
+
+Configure it using ``ceph nfs cluster config set`` with a ``LOG`` block:
+
+.. code-block:: bash
+
+    ceph nfs cluster config set mynfs -i - << 'EOF'
+    LOG {
+        Match_Policy = MATCH_ANY;
+        Conditional {
+            Clients = 192.0.2.25;
+            Exports = 101;
+            NFS4 = DEBUG;
+        }
+    }
+    EOF
+
+``Match_Policy`` controls when the conditional log level applies:
+
+* ``MATCH_ANY`` or ``ANY`` — client **or** export matches (either is enough).
+* ``MATCH_ALL`` or ``ALL`` — client **and** export must both match.
+
+Valid log levels: ``NULL``, ``FATAL``, ``MAJ``, ``CRIT``, ``WARN``,
+``EVENT``, ``INFO``, ``DEBUG``, ``MID_DEBUG``, ``FULL_DEBUG``.
+
+Notes:
+
+* ``MATCH_ALL`` requires both ``Clients`` and ``Exports`` to be set,
+  or the command is rejected.
+* Client values must be valid IP addresses or CIDR ranges.
+* Export values must be positive integers.
+* Changes take effect without restarting the NFS daemon.
+
 NFS Daemon Colocation
 ----------------------
 
