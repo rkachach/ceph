@@ -1402,6 +1402,44 @@ TEST(OSDMonitorStretchPoolDefaultsTest, OneZone) {
   EXPECT_EQ(expected, OSDMonitor::stretch_pool_defaults(1, 3, ""));
 }
 
+class OSDMonitorProfileCopyNameTest : public ::testing::Test {
+protected:
+  const map<string, string> contents = {{"plugin", "isa"}, {"k", "2"},
+                                        {"m", "2"}};
+  const map<string, string> other = {{"plugin", "jerasure"}, {"k", "2"},
+                                     {"m", "2"}};
+  map<string, map<string, string>> profiles;
+
+  string copy_name(const string& base) {
+    return OSDMonitor::profile_copy_name(
+      base, contents, [this](const string& name) -> const map<string, string>* {
+        auto p = profiles.find(name);
+        return p == profiles.end() ? nullptr : &p->second;
+      });
+  }
+};
+
+// Test a free name is used as it is
+TEST_F(OSDMonitorProfileCopyNameTest, FreeName) {
+  EXPECT_EQ("pool-k2-m2", copy_name("pool-k2-m2"));
+}
+
+// Test a profile of that name with the same contents is shared
+TEST_F(OSDMonitorProfileCopyNameTest, SameContents) {
+  profiles["pool-k2-m2"] = contents;
+  EXPECT_EQ("pool-k2-m2", copy_name("pool-k2-m2"));
+}
+
+// Test a profile of that name with other contents gets a suffix
+TEST_F(OSDMonitorProfileCopyNameTest, OtherContents) {
+  profiles["pool-k2-m2"] = other;
+  EXPECT_EQ("pool-k2-m2-1", copy_name("pool-k2-m2"));
+  profiles["pool-k2-m2-1"] = other;
+  EXPECT_EQ("pool-k2-m2-2", copy_name("pool-k2-m2"));
+  profiles["pool-k2-m2-2"] = contents;
+  EXPECT_EQ("pool-k2-m2-2", copy_name("pool-k2-m2"));
+}
+
 // Test the commit hint names the command and the release
 TEST(OSDMonitorUpgradeHintTest, NamesCommandAndRelease) {
   EXPECT_EQ("the upgrade is committed with 'ceph osd require-osd-release "
@@ -1905,4 +1943,27 @@ TEST(OSDMonitor, TargetPgMigratingEmptySet) {
   bool result = OSDMonitor::target_pg_migrating(migrating_pgs, source_pg,
                                                  source_pgnum, target_pgnum);
   ASSERT_FALSE(result);
+}
+
+// The one check behind refusing an OSD's boot, withholding its osdmaps,
+// marking it down at a commit, and refusing require-osd-release
+TEST(OSDMonitorJoinTest, WhyOsdCannotJoin) {
+  // 10.0 has no vampire release: umbrella is the release with pools over
+  // zones and tentacle the one before it
+  const uint64_t umbrella = CEPH_FEATURES_ALL;
+  const uint64_t umbrella_no_zones =
+    CEPH_FEATURES_ALL & ~CEPH_FEATURE_OSD_STRETCH_ZONES;
+  const uint64_t tentacle = umbrella_no_zones & ~CEPH_FEATURE_SERVER_UMBRELLA;
+  const auto v = ceph_release_t::umbrella;
+
+  EXPECT_EQ("", OSDMonitor::why_osd_cannot_join(umbrella, v, true));
+  EXPECT_EQ("", OSDMonitor::why_osd_cannot_join(umbrella_no_zones, v, false));
+  EXPECT_EQ("", OSDMonitor::why_osd_cannot_join(
+              tentacle, ceph_release_t::tentacle, false));
+  EXPECT_EQ("lacks support for pools over zones",
+            OSDMonitor::why_osd_cannot_join(umbrella_no_zones, v, true));
+  EXPECT_EQ("is of a release before umbrella",
+            OSDMonitor::why_osd_cannot_join(tentacle, v, false));
+  EXPECT_EQ("is of a release before umbrella",
+            OSDMonitor::why_osd_cannot_join(tentacle, v, true));
 }
