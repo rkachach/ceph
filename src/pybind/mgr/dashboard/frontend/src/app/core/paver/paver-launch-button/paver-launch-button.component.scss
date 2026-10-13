@@ -1,0 +1,8 @@
+// Let the inner button take part in the header's flex layout as if it was a direct child.
+:host {
+  display: contents;
+}
+
+.paver-btn--active {
+  background-color: var(--cds-layer-selected) !important;
+}

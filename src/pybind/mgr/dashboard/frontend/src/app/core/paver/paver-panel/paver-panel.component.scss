@@ -1,0 +1,49 @@
+/* The MFE owns its header (Settings, Maximize/Minimize, Close) and layout, so
+   it fills the generic cd-side-panel content area. */
+.paver-panel-content {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.paver-loading-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1rem;
+  background: var(--cds-background);
+  z-index: 10;
+}
+
+.paver-loading-label {
+  color: var(--cds-text-secondary);
+  font-size: 0.875rem;
+  margin: 0;
+}
+
+.paver-load-error {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 2rem;
+  color: var(--cds-text-primary);
+}
+
+.paver-load-error-image {
+  width: 5rem;
+  height: 5rem;
+  margin-bottom: 1rem;
+}
+
+.paver-load-error-text {
+  margin: 0 0 1.5rem;
+  color: var(--cds-text-secondary);
+}

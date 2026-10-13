@@ -1,0 +1,33 @@
+<cd-side-panel [expanded]="open"
+               [overlay]="false"
+               [size]="wide ? 'full' : 'md'"
+               [showCloseButton]="false"
+               [contentPadding]="false"
+               theme="g100"
+               (closed)="close()">
+  <div class="panel-content paver-panel-content"
+       #panelContent>
+    @if (loadError) {
+      <div class="paver-load-error">
+        <img [src]="errorImage"
+             alt=""
+             class="paver-load-error-image" />
+        <h4 class="paver-load-error-title cds--type-heading-03"
+            i18n>Paver setup is incomplete</h4>
+        <p class="paver-load-error-text cds--type-body-compact-01"
+           i18n>IBM Paver couldn't load due to incorrect or missing configurations. Contact your Ceph administrator to check the configuration and try again.</p>
+      </div>
+    }
+    @if (loading) {
+      <!-- Shown while the MFE chunks are being fetched -->
+      <div class="paver-loading-overlay">
+        <cds-loading size="normal"
+                     type="indeterminate"
+                     [isActive]="true"
+                     [overlay]="false"></cds-loading>
+        <p class="paver-loading-label"
+           i18n>Loading AI assistant…</p>
+      </div>
+    }
+  </div>
+</cd-side-panel>

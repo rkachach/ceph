@@ -13,8 +13,9 @@ import { CdTableAction } from '~/app/shared/models/cd-table-action';
 import { CdTableColumn } from '~/app/shared/models/cd-table-column';
 import { CdTableSelection } from '~/app/shared/models/cd-table-selection';
 import { Permission } from '~/app/shared/models/permissions';
-import { AlertState } from '~/app/shared/models/prometheus-alerts';
+import { AlertState, AlertmanagerAlert } from '~/app/shared/models/prometheus-alerts';
 import { AuthStorageService } from '~/app/shared/services/auth-storage.service';
+import { PaverMfeService } from '~/app/shared/services/paver-mfe.service';
 import { PrometheusAlertService } from '~/app/shared/services/prometheus-alert.service';
 import { URLBuilderService } from '~/app/shared/services/url-builder.service';
 import { DocService } from '~/app/shared/services/doc.service';
@@ -88,6 +89,7 @@ export class ActiveAlertListComponent extends PrometheusListHelper implements On
     private urlBuilder: URLBuilderService,
     private route: ActivatedRoute,
     private docService: DocService,
+    private paverMfeService: PaverMfeService,
     @Inject(PrometheusService) prometheusService: PrometheusService
   ) {
     super(prometheusService);
@@ -102,6 +104,14 @@ export class ActiveAlertListComponent extends PrometheusListHelper implements On
         routerLink: () =>
           '/monitoring' + this.urlBuilder.getCreateFrom(this.selection.first().fingerprint),
         name: $localize`Create Silence`
+      },
+      {
+        permission: 'read',
+        canBePrimary: () => false,
+        disable: (selection: CdTableSelection) => !selection.hasSingleSelection,
+        icon: Icons.magic,
+        click: () => this.askPaver(),
+        name: $localize`Ask Paver`
       }
     ];
   }
@@ -244,5 +254,22 @@ export class ActiveAlertListComponent extends PrometheusListHelper implements On
 
   updateSelection(selection: CdTableSelection) {
     this.selection = selection;
+  }
+
+  askPaver(): void {
+    const alert: AlertmanagerAlert = this.selection.first();
+    const name = alert.labels?.alertname ?? 'unknown alert';
+    const summary = alert.annotations?.summary ?? alert.annotations?.description ?? '';
+    const severity = alert.labels?.severity ?? '';
+    const query =
+      [
+        $localize`What is causing the alert: ${name}`,
+        severity ? `(${severity})` : '',
+        summary ? `— ${summary}` : ''
+      ]
+        .filter(Boolean)
+        .join(' ')
+        .trim() + '?';
+    this.paverMfeService.openWithContext$.next(query);
   }
 }
