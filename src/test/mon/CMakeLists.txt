@@ -104,8 +104,7 @@ add_executable(unittest_monmap_monitor
   )
 add_ceph_unittest(unittest_monmap_monitor)
 target_link_libraries(unittest_monmap_monitor mon global)
-
-#unittest_osd_monitor
+# unittest_osd_monitor
 add_executable(unittest_osd_monitor
   test_osd_monitor.cc
   )
