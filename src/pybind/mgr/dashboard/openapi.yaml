@@ -16076,6 +16076,94 @@ paths:
       summary: Create an NFS cluster
       tags:
       - NFS-Ganesha
+  /api/nfs-ganesha/cluster/qos:
+    patch:
+      parameters: []
+      requestBody:
+        content:
+          application/json:
+            schema:
+              properties:
+                cluster_id:
+                  description: Cluster identifier
+                  type: string
+                combined_rw_bw_control:
+                  default: false
+                  description: Use combined read/write bandwidth limits
+                  type: boolean
+                disable_ops:
+                  default: false
+                  description: If true, disable cluster IOPS QoS
+                  type: boolean
+                disable_qos:
+                  default: false
+                  description: If true, disable cluster bandwidth QoS
+                  type: boolean
+                enable_bw:
+                  default: false
+                  description: Enable bandwidth QoS as part of this apply
+                  type: boolean
+                enable_ops:
+                  default: false
+                  description: Enable IOPS QoS as part of this apply
+                  type: boolean
+                max_client_combined_bw:
+                  description: Max combined client read/write bandwidth in bytes/s
+                  type: integer
+                max_client_iops:
+                  default: 0
+                  description: Max client IOPS limit
+                  type: integer
+                max_client_read_bw:
+                  description: Max client read bandwidth in bytes/s
+                  type: integer
+                max_client_write_bw:
+                  description: Max client write bandwidth in bytes/s
+                  type: integer
+                max_export_combined_bw:
+                  description: Max combined export read/write bandwidth in bytes/s
+                  type: integer
+                max_export_iops:
+                  default: 0
+                  description: Max export IOPS limit
+                  type: integer
+                max_export_read_bw:
+                  description: Max export read bandwidth in bytes/s
+                  type: integer
+                max_export_write_bw:
+                  description: Max export write bandwidth in bytes/s
+                  type: integer
+                qos_type:
+                  default: ''
+                  description: 'QoS scope: PerShare, PerClient, or PerShare_PerClient'
+                  type: string
+              required:
+              - cluster_id
+              type: object
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+            application/vnd.ceph.api.v1.0+json:
+              schema:
+                type: object
+          description: Resource updated.
+        '400':
+          description: Operation exception. Please check the response body for details.
+        '401':
+          description: Unauthenticated access. Please login first.
+        '403':
+          description: Unauthorized access. Please check your permissions.
+        '500':
+          description: Unexpected error. Please check the response body for the stack
+            trace.
+      security:
+      - jwt: []
+      summary: Apply cluster bandwidth and IOPS QoS together in one update
+      tags:
+      - NFS-Ganesha
   /api/nfs-ganesha/cluster/qos/bw:
     patch:
       parameters: []
@@ -16183,7 +16271,8 @@ paths:
   /api/nfs-ganesha/cluster/qos/{cluster_id}:
     get:
       parameters:
-      - in: path
+      - description: Cluster identifier
+        in: path
         name: cluster_id
         required: true
         schema:
@@ -17044,23 +17133,36 @@ paths:
             schema:
               properties:
                 cluster_id:
+                  description: Cluster identifier
                   type: string
+                combined_rw_bw_control:
+                  default: false
+                  description: Use combined read/write bandwidth limits
+                  type: boolean
                 disable_qos:
                   default: false
+                  description: If true, disable export bandwidth QoS
                   type: boolean
                 max_client_combined_bw:
-                  type: string
+                  description: Max combined client read/write bandwidth in bytes/s
+                  type: integer
                 max_client_read_bw:
-                  type: string
+                  description: Max client read bandwidth in bytes/s
+                  type: integer
                 max_client_write_bw:
-                  type: string
+                  description: Max client write bandwidth in bytes/s
+                  type: integer
                 max_export_combined_bw:
-                  type: string
+                  description: Max combined export read/write bandwidth in bytes/s
+                  type: integer
                 max_export_read_bw:
-                  type: string
+                  description: Max export read bandwidth in bytes/s
+                  type: integer
                 max_export_write_bw:
-                  type: string
+                  description: Max export write bandwidth in bytes/s
+                  type: integer
                 pseudo_path:
+                  description: Export pseudo path
                   type: string
               required:
               - cluster_id
@@ -17099,17 +17201,22 @@ paths:
             schema:
               properties:
                 cluster_id:
+                  description: Cluster identifier
                   type: string
-                disable_qos_ops:
+                disable_ops:
                   default: false
+                  description: If true, disable export IOPS QoS
                   type: boolean
                 max_client_iops:
                   default: 0
+                  description: Max client IOPS limit
                   type: integer
                 max_export_iops:
                   default: 0
+                  description: Max export IOPS limit
                   type: integer
                 pseudo_path:
+                  description: Export pseudo path
                   type: string
               required:
               - cluster_id
@@ -17142,12 +17249,14 @@ paths:
   /api/nfs-ganesha/export/qos/{cluster_id}/{pseudo_path}:
     get:
       parameters:
-      - in: path
+      - description: Cluster identifier
+        in: path
         name: cluster_id
         required: true
         schema:
           type: string
-      - in: path
+      - description: Export pseudo path
+        in: path
         name: pseudo_path
         required: true
         schema:

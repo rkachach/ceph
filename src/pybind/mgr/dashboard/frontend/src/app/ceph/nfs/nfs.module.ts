@@ -57,7 +57,8 @@ import { NfsRateLimitComponent } from './nfs-rate-limit/nfs-rate-limit.component
     IconModule,
     LinkModule,
     TabsModule,
-    ClusterModule
+    ClusterModule,
+    NfsRateLimitComponent
   ],
   exports: [
     NfsListComponent,
@@ -80,8 +81,7 @@ import { NfsRateLimitComponent } from './nfs-rate-limit/nfs-rate-limit.component
     NfsClusterDetailsComponent,
     NfsClusterFormComponent,
     NfsClusterResourcePageComponent,
-    NfsClusterResourceSidebarComponent,
-    NfsRateLimitComponent
+    NfsClusterResourceSidebarComponent
   ],
   providers: [PlacementPipe]
 })

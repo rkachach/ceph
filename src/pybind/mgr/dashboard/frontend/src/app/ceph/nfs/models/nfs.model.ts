@@ -22,6 +22,7 @@ export interface NFSCluster {
   name: string;
   virtual_ip: string | null;
   port?: number;
+  monitor_port?: number;
   backend: NFSBackend[];
   enable_nfsv3?: boolean;
   placement: NFSClusterPlacement;
@@ -31,7 +32,6 @@ export interface NFSCluster {
   deployment_type?: string;
   ingress_mode?: IngressMode;
   ingress_placement?: NFSClusterPlacement;
-  monitor_port?: number;
   monitoring_port?: number;
   rdma_port?: number;
   error?: string;
