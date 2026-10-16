@@ -12,11 +12,11 @@ from mgr_util import verify_tls_files
 import tempfile
 
 from cephadm.services.ingress import IngressSpec
-from cephadm.services.cephadmservice import CephExporterService, RGWSpec
+from cephadm.services.ceph_exporter import CephExporterService
 from cephadm.services.nvmeof import NvmeofService
 from cephadm.services.service_registry import service_registry
 
-from ceph.deployment.service_spec import SMBSpec
+from ceph.deployment.service_spec import RGWSpec, SMBSpec
 
 if TYPE_CHECKING:
     from cephadm.module import CephadmOrchestrator
