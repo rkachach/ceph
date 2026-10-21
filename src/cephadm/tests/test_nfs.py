@@ -38,6 +38,8 @@ def nfs_json(**kwargs):
         result["enable_cephfs_client_log"] = True
     if kwargs.get("cephfs_client_log_dir"):
         result["cephfs_client_log_dir"] = kwargs["cephfs_client_log_dir"]
+    if kwargs.get("log_to_file"):
+        result["log_to_file"] = True
     return result
 
 
@@ -146,6 +148,21 @@ def test_nfsganesha_container_mounts():
         )
 
 
+def test_nfsganesha_container_mounts_log_to_file():
+    with with_cephadm_ctx([]) as ctx:
+        ctx.log_dir = "/var/log/ceph"
+        nfsg = _cephadm.NFSGanesha(
+            ctx,
+            SAMPLE_UUID,
+            "fred",
+            nfs_json(pool=True, files=True, log_to_file=True),
+        )
+        mounts = {}
+        nfsg.customize_container_mounts(ctx, mounts)
+        expected_log_dir = f"/var/log/ceph/{SAMPLE_UUID}/nfs.fred"
+        assert mounts[expected_log_dir] == "/var/log/ceph:z"
+
+
 def test_nfsganesha_container_mounts_cephfs_client_log():
     with with_cephadm_ctx([]) as ctx:
         ctx.log_dir = "/var/log/ceph"
@@ -248,6 +265,66 @@ def test_nfsganesha_get_daemon_args():
         )
         args = nfsg.get_daemon_args()
         assert args == ["-F", "-L", "STDERR"]
+
+
+def test_nfsganesha_get_daemon_args_log_to_file():
+    config = good_nfs_json()
+    config['log_to_file'] = True
+    with with_cephadm_ctx([]) as ctx:
+        nfsg = _cephadm.NFSGanesha(
+            ctx,
+            SAMPLE_UUID,
+            "fred",
+            config,
+        )
+        args = nfsg.get_daemon_args()
+        assert args == ["-F", "-L", "/var/log/ceph/ganesha.log"]
+
+
+@pytest.mark.parametrize(
+    'conf,expected',
+    [
+        ('Protocols = 3, 4;', True),
+        ('Protocols = 4, 3;', True),
+        ('Protocols = 4;', False),
+        ('Protocols = 4, nfsrdma, rpcrdma;', False),
+        ('', True),
+    ],
+)
+def test_nfsv3_enabled_in_ganesha_conf(conf, expected):
+    assert _cephadm.NFSGanesha.nfsv3_enabled_in_ganesha_conf(conf) is expected
+
+
+def test_nfsganesha_entrypoint_script_nfsv3():
+    script = _cephadm.NFSGanesha.ganesha_entrypoint_script(nfsv3=True)
+    assert 'rpcbind' in script
+    assert 'exec /usr/bin/ganesha.nfsd "$@"' in script
+
+
+def test_nfsganesha_entrypoint_script_v4_only():
+    script = _cephadm.NFSGanesha.ganesha_entrypoint_script(nfsv3=False)
+    assert 'rpcbind' not in script
+    assert 'exec /usr/bin/ganesha.nfsd "$@"' in script
+
+
+def test_nfsganesha_entrypoint_script_from_conf():
+    conf_v3 = '\n'.join(
+        [
+            'NFS_CORE_PARAM {',
+            '        Protocols = 3, 4;',
+            '}',
+        ]
+    )
+    script = _cephadm.NFSGanesha.ganesha_entrypoint_script(
+        nfsv3=_cephadm.NFSGanesha.nfsv3_enabled_in_ganesha_conf(conf_v3),
+    )
+    assert 'rpcbind' in script
+
+    conf_v4 = 'NFS_CORE_PARAM { Protocols = 4; }'
+    script = _cephadm.NFSGanesha.ganesha_entrypoint_script(
+        nfsv3=_cephadm.NFSGanesha.nfsv3_enabled_in_ganesha_conf(conf_v4),
+    )
+    assert 'rpcbind' not in script
 
 
 @mock.patch("cephadm.logger")
