@@ -166,6 +166,7 @@ extern const char *ceph_con_mode_name(int con_mode);
 #define CEPH_MSG_CLIENT_SNAP            0x312
 #define CEPH_MSG_CLIENT_CAPRELEASE      0x313
 #define CEPH_MSG_CLIENT_QUOTA           0x314
+#define CEPH_MSG_CLIENT_QUARANTINE_DISABLE     0x315
 
 /* pool ops */
 #define CEPH_MSG_POOLOP_REPLY           48
@@ -443,7 +444,10 @@ enum {
 	CEPH_MDS_OP_QUIESCE_PATH = 0x01508,
 	CEPH_MDS_OP_QUIESCE_INODE = 0x01509,
 	CEPH_MDS_OP_LOCK_PATH = 0x0150a,
-	CEPH_MDS_OP_UNINLINE_DATA = 0x0150b
+	CEPH_MDS_OP_UNINLINE_DATA = 0x0150b,
+	CEPH_MDS_OP_QUARANTINEDIR_AUTH = 0x0150c,
+	CEPH_MDS_OP_QUARANTINE_INODE = 0x0150e,
+	CEPH_MDS_OP_QUARANTINEDIR_WORK = 0x0150f
 };
 
 #define IS_CEPH_MDS_OP_NEWINODE(op) (op == CEPH_MDS_OP_CREATE     || \
@@ -470,6 +474,19 @@ extern const char *ceph_mds_op_name(int op);
 #define CEPH_SETATTR_FSCRYPT_FILE	(1 << 12)
 #define CEPH_SETATTR_KILL_SUID		(1 << 13)
 #define CEPH_SETATTR_KILL_SGID		(1 << 14)
+#endif
+
+// attr mask bits in an int
+#ifndef CEPH_SNAPDIFF_MODE
+#define CEPH_SNAPDIFF_MODE		(1 << 0)
+#define CEPH_SNAPDIFF_UID		(1 << 1)
+#define CEPH_SNAPDIFF_GID		(1 << 2)
+#define CEPH_SNAPDIFF_SIZE		(1 << 3)
+#define CEPH_SNAPDIFF_NLINK		(1 << 4)
+#define CEPH_SNAPDIFF_MTIME		(1 << 5)
+#define CEPH_SNAPDIFF_ATIME		(1 << 6)
+#define CEPH_SNAPDIFF_CTIME		(1 << 7)
+#define CEPH_SNAPDIFF_BTIME		(1 << 8)
 #endif
 
 /*
@@ -652,6 +669,7 @@ union ceph_mds_request_args {
 		__le16 flags;
                 __le32 offset_hash;
 		__le64 snap_other;
+		__le32 mask;                 /*CEPH_SNAPDIFF_*/
 	} __attribute__ ((packed)) snapdiff;
         struct {
                 // latest scan "pointer"
