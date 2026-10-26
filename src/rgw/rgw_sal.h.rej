@@ -1,0 +1,10 @@
+diff a/src/rgw/rgw_sal.h b/src/rgw/rgw_sal.h	(rejected hunks)
+@@ -152,7 +152,7 @@ namespace rgw { namespace sal {
+ 
+ #define RGW_SAL_VERSION 1
+ 
+-struct MPSerializer;
++class MPSerializer;
+ class GCChain;
+ class RGWRole;
+ class VectorBucket;

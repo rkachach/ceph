@@ -16,6 +16,7 @@
 #pragma once
 
 #include "rgw_sal.h"
+#include "include/random.h"
 
 /**
  * @brief State for a StoreObject
@@ -104,7 +105,7 @@ class StoreDriver : public Driver {
 
     int read_topics(const std::string& tenant, rgw_pubsub_topics& topics, RGWObjVersionTracker* objv_tracker,
         optional_yield y, const DoutPrefixProvider *dpp) override {return -EOPNOTSUPP;}
-    int stat_topics_v1(const std::string& tenant, optional_yield y, const DoutPrefixProvider *dpp) override {return -EOPNOTSUPP;}
+    int stat_topics_v1(const std::string& tenant, optional_yield y, const DoutPrefixProvider *dpp) override {return -ENOENT;}
     int write_topics(const std::string& tenant, const rgw_pubsub_topics& topics, RGWObjVersionTracker* objv_tracker,
 	optional_yield y, const DoutPrefixProvider *dpp) override {return -ENOENT;}
     int remove_topics(const std::string& tenant, RGWObjVersionTracker* objv_tracker,
@@ -272,8 +273,9 @@ class StoreBucket : public Bucket {
     int write_logging_object(const std::string& obj_name, const std::string& record, const std::string& prefix, optional_yield y, const DoutPrefixProvider *dpp, bool async_completion) override {
       return 0;
     }
+    virtual void set_cache_request() override {};
 
-    friend class BucketList;
+    friend struct BucketList;
 };
 
 class StoreObject : public Object {
@@ -392,6 +394,8 @@ class StoreObject : public Object {
     }
 
     virtual RGWObjVersionTracker& get_version_tracker() override { return state.objv_tracker; }
+
+    virtual void set_cache_request() override {};
 
     virtual void print(std::ostream& out) const override {
       if (bucket)
