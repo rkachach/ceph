@@ -3006,6 +3006,7 @@ class MgmtGatewaySpec(ServiceSpec):
                  extra_container_args: Optional[GeneralArgList] = None,
                  extra_entrypoint_args: Optional[GeneralArgList] = None,
                  custom_configs: Optional[List[CustomConfig]] = None,
+                 paver_endpoint: Optional[str] = None,
                  ):
         assert service_type == 'mgmt-gateway'
 
@@ -3050,6 +3051,11 @@ class MgmtGatewaySpec(ServiceSpec):
         #: Virtual IP address used for the management gateway in a high availability setup.
         self.virtual_ip = virtual_ip
         self.enable_health_check_endpoint = enable_health_check_endpoint
+        #: Address of the Paver appliance nginx in host:port form (e.g. "127.0.0.1:8988").
+        #: NOTE: a loopback address only works when the appliance runs on the same
+        #: host as every mgmt-gateway daemon.  With multiple replicas or virtual_ip,
+        #: use the appliance's routable IP (e.g. "192.168.100.100:8988").
+        self.paver_endpoint = paver_endpoint
 
     def get_port_start(self) -> List[int]:
         ports = []
@@ -3062,6 +3068,7 @@ class MgmtGatewaySpec(ServiceSpec):
     def validate(self) -> None:
         super(MgmtGatewaySpec, self).validate()
         validate_port(self.port, 'port')
+        self._validate_paver_endpoint(self.paver_endpoint)
         self._validate_certificate(self.ssl_cert, "ssl_cert")
         self._validate_private_key(self.ssl_key, "ssl_key")
         self._validate_boolean_switch(self.ssl_prefer_server_ciphers, "ssl_prefer_server_ciphers")
@@ -3072,6 +3079,44 @@ class MgmtGatewaySpec(ServiceSpec):
         self._validate_boolean_switch(self.ssl_stapling, "ssl_stapling")
         self._validate_boolean_switch(self.ssl_stapling_verify, "ssl_stapling_verify")
         self._validate_ssl_protocols(self.ssl_protocols)
+
+    def _validate_paver_endpoint(self, endpoint: Optional[str]) -> None:
+        if endpoint is None:
+            return
+        if '://' in endpoint:
+            raise SpecValidationError(
+                f"Invalid paver_endpoint '{endpoint}': must be host:port only, "
+                f"without a scheme (e.g. '127.0.0.1:8988', not 'http://127.0.0.1:8988')."
+            )
+        host, _, port_str = endpoint.rpartition(':')
+        if not (port_str.isascii() and port_str.isdigit()):
+            raise SpecValidationError(
+                f"Invalid paver_endpoint '{endpoint}': port must be a number "
+                f"(e.g. '127.0.0.1:8988')."
+            )
+        validate_port(int(port_str), 'paver_endpoint port')
+        # The value is rendered verbatim into an nginx 'proxy_pass': allow only an
+        # IPv4 address, a bracketed IPv6 address or a hostname (no DNS lookup here).
+        if host.startswith('['):
+            try:
+                is_valid_host = host.endswith(']') and ip_address(host[1:-1]).version == 6
+            except ValueError:
+                is_valid_host = False
+        else:
+            try:
+                is_valid_host = ip_address(host).version == 4
+            except ValueError:
+                # the last label of a hostname is never all digits, which also
+                # rejects malformed IPv4 literals such as '999.1.1.1'
+                is_valid_host = bool(
+                    re.fullmatch(r'(?!-)[A-Za-z0-9-]{1,63}(?<!-)'
+                                 r'(\.(?!-)[A-Za-z0-9-]{1,63}(?<!-))*', host)
+                ) and len(host) <= 253 and not host.rsplit('.', 1)[-1].isdigit()
+        if not is_valid_host:
+            raise SpecValidationError(
+                f"Invalid paver_endpoint '{endpoint}': host must be an IPv4 address, "
+                f"a bracketed IPv6 address (e.g. '[::1]:8988') or a hostname."
+            )
 
     def _validate_certificate(self, cert: Optional[str], name: str) -> None:
         if cert is not None and not isinstance(cert, str):
