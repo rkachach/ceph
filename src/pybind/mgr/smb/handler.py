@@ -63,9 +63,10 @@ from .proto import (
     Simplified,
 )
 from .resources import SMBResource
-from .results import ErrorResult, Result, ResultGroup
+from .results import ErrorResult, ResourceResult, Result, ResultGroup
 from .rgw_auth import RGWAuthorizer
 from .staging import (
+    CrossCheckToolbox,
     Staging,
     auth_refs,
     cross_check_resource,
@@ -123,6 +124,8 @@ class ClusterChangeGroup:
 class _FakePathResolver:
     """A stub PathResolver for unit testing."""
 
+    _result_resolve_case_sensitivity = (False, False)
+
     def resolve(
         self, volume: str, subvolumegroup: str, subvolume: str, path: str
     ) -> str:
@@ -143,6 +146,11 @@ class _FakePathResolver:
         return f'/{path}'
 
     resolve_exists = resolve
+
+    def resolve_case_sensitivity(
+        self, volume: str, subvolumegroup: str, subvolume: str, path: str
+    ) -> Tuple[bool, bool]:
+        return self._result_resolve_case_sensitivity
 
 
 class ExoResolver:
@@ -401,7 +409,9 @@ class ClusterConfigHandler:
                 len(list(results)),
             )
             with _store_transaction(staging.destination_store):
-                results = staging.save()
+                db_results = staging.save()
+                db_results.merge(results)
+                results = db_results
                 staging.prune_linked_entries()
             with _store_transaction(staging.destination_store):
                 self._sync_modified(results)
@@ -486,9 +496,8 @@ class ClusterConfigHandler:
         log.debug('staging resource: %r', resource)
         if create_only:
             if not staging.is_new(resource):
-                return Result(
+                return ErrorResult(
                     resource,
-                    success=False,
                     msg='a resource with the same ID already exists',
                 )
         try:
@@ -496,18 +505,21 @@ class ClusterConfigHandler:
             earmark_resolver = self._choose_earmark_resolver(
                 resource, staging
             )
+            pending_result = ResourceResult.pending(resource)
             cross_check_resource(
                 resource,
                 staging,
-                path_resolver=path_resolver,
-                earmark_resolver=earmark_resolver,
+                toolbox=CrossCheckToolbox(
+                    path_resolver=path_resolver,
+                    earmark_resolver=earmark_resolver,
+                    recorder=pending_result,
+                ),
             )
         except ErrorResult as err:
             log.debug('rejected resource: %r', resource)
             return err
         log.debug('checked resource: %r', resource)
-        result = Result(resource, success=True, status={'checked': True})
-        return result
+        return ResourceResult.checked_from_result(pending_result)
 
     def _choose_path_resolver(
         self, resource: SMBResource, staging: Staging
@@ -629,7 +641,7 @@ class ClusterConfigHandler:
         chg_tls_ids: Set[str] = set()
         chg_rgw_cred_ids: Set[str] = set()
         chg_extc_ids: Set[str] = set()
-        for result in updated:
+        for result in updated.resources():
             state = (result.status or {}).get('state', None)
             if state in (State.PRESENT, State.NOT_PRESENT):
                 # these are the no-change states. we can ignore them
@@ -974,7 +986,8 @@ def _generate_rgw_share(
         # smb.conf options
         'options': {
             'path': '/',
-            'vfs objects': 'ceph_rgw',
+            'vfs objects': 'acl_xattr ceph_rgw',
+            'acl_xattr:security_acl_name': 'user.NTACL',
             'ceph_rgw:bucket': rgw.bucket,
             'ceph_rgw:user_id': user_id,
             # Credential values are left empty here; they are injected at
