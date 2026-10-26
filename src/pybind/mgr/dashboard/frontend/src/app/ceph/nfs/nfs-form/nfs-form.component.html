@@ -372,50 +372,36 @@
 
       <!-- Bucket -->
       @if (storageBackend === 'RGW' && nfsForm.getValue('rgw_export_type') === 'bucket') {
-        <div class="form-item">
-          <cds-text-label
-            for="path"
-            i18n
-            cdRequiredField="Bucket"
-            [invalid]="nfsForm.controls.path.invalid && nfsForm.controls.path.dirty"
-            [invalidText]="bucketPathError"
-          >
-            <input
-              cdsText
-              type="text"
-              placeholder="Bucket name..."
-              i18n-placeholder
-              id="path"
-              name="path"
-              formControlName="path"
-              [ngbTypeahead]="bucketDataSource"
-              [invalid]="nfsForm.controls.path.invalid && nfsForm.controls.path.dirty"
-            />
-          </cds-text-label>
-          <ng-template #bucketPathError>
-            @if (nfsForm.showError('path', formDir, 'required')) {
-              <span
-                class="invalid-feedback"
-                i18n
-                >This field is required.</span
-              >
-            }
-            @if (nfsForm.showError('path', formDir, 'bucketNameNotAllowed')) {
-              <span
-                class="invalid-feedback"
-                i18n
-                >The bucket does not exist or is not in the default realm (if multiple realms are
-                configured). To continue,
-                <a
-                  routerLink="/rgw/bucket/create"
-                  class="btn-link"
-                  >create a new bucket</a
-                >.</span
-              >
-            }
-          </ng-template>
-        </div>
-      }
+      <div class="form-item">
+        <cds-text-label for="path"
+                        i18n
+                        cdRequiredField="Bucket"
+                        [invalid]="nfsForm.controls.path.invalid && (nfsForm.controls.path.dirty)"
+                        [invalidText]="bucketPathError">
+          <input cdsText
+                 type="text"
+                 placeholder="Bucket name..."
+                 i18n-placeholder
+                 id="path"
+                 name="path"
+                 formControlName="path"
+                 [ngbTypeahead]="bucketDataSource"
+                 [invalid]="nfsForm.controls.path.invalid && (nfsForm.controls.path.dirty)">
+        </cds-text-label>
+        <ng-template #bucketPathError>
+          @if (nfsForm.showError('path', formDir, 'required')) {
+          <span class="invalid-feedback"
+                i18n>This field is required.</span>
+          }
+          @if (nfsForm.showError('path', formDir, 'bucketNameNotAllowed')) {
+          <span class="invalid-feedback"
+                i18n>The bucket does not exist or is not in the default realm (if multiple realms are configured).
+                    To continue, <a [routerLink]="routes.RGW_BUCKET_CREATE"
+                                    class="btn-link">create a new bucket</a>.</span>
+          }
+        </ng-template>
+      </div>
+    }
 
       <!-- NFS Protocol -->
       <div class="form-item">

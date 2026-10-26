@@ -19,6 +19,7 @@ import { PrometheusAlertService } from '~/app/shared/services/prometheus-alert.s
 import { SummaryService } from '~/app/shared/services/summary.service';
 import { USER } from '~/app/shared/constants/app.constants';
 import { environment } from '~/environments/environment';
+import { SMB_BASE_RGW } from '~/app/shared/constants/smb.constant';
 
 @Component({
   selector: 'cd-navigation',
@@ -28,6 +29,7 @@ import { environment } from '~/environments/environment';
 })
 export class NavigationComponent implements OnInit, OnDestroy {
   clusterDetails: any[] = [];
+  readonly smbRgwRoute = `/${SMB_BASE_RGW}`;
 
   permissions: Permissions;
   enabledFeature$: FeatureTogglesMap$;
