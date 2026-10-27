@@ -19,6 +19,9 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# A dependency diff confined to these prefixes is a log-only change for haproxy.
+HAPROXY_LOG_DEP_PREFIXES = ('haproxy_log_target:', 'haproxy_log_level:')
+
 
 @register_cephadm_service
 class IngressService(CephService):
@@ -162,6 +165,11 @@ class IngressService(CephService):
         if backend_spec.service_type == 'nfs':
             hosts = get_placement_hosts(spec, mgr.cache.get_schedulable_hosts(), mgr.cache.get_draining_hosts())
             deps.append(f'placement_hosts:{",".join(sorted(h.hostname for h in hosts))}')
+
+        # A changed spec or an upgrade reconfigures the daemon
+        # with new log config without a manual redeploy.
+        deps.append(f'haproxy_log_target: {ingress_spec.haproxy_log_target}')
+        deps.append(f'haproxy_log_level: {ingress_spec.haproxy_log_level}')
 
         parent_deps = CephadmService.get_dependencies(mgr, spec)
         return sorted(deps + parent_deps)
@@ -670,6 +678,16 @@ class IngressService(CephService):
             return True
         return False
 
+    @staticmethod
+    def get_haproxy_sighup_reload_step() -> utils.NextDaemonStep:
+        """Return the NextDaemonStep that reloads HAProxy via SIGHUP.
+        """
+        return utils.NextDaemonStep(
+            utils.Action.RECONFIG,
+            skip_restart_for_reconfig=True,
+            send_signal_to_daemon='SIGHUP',
+        )
+
     def choose_next_action(
         self,
         scheduled_action: utils.Action,
@@ -701,6 +719,33 @@ class IngressService(CephService):
             )
             return utils.NextDaemonStep(utils.Action.REDEPLOY)
 
+        # HAProxy logging options can be applied with a graceful SIGHUP reload
+        # Here the master keeps the listening sockets, a new worker is forked
+        # with the new config, and the old worker drains.
+        #
+        # Reload only a running daemon with no pending start/restart, for a
+        # log-only dep change. Any other case (mixed changes, stopped/failed
+        # daemon, queued start/restart, non-haproxy) falls through to the
+        # restart-capable reconfigure/redeploy path.
+        if (
+            daemon_type == 'haproxy'
+            and action is utils.Action.RECONFIG
+            and daemon is not None
+            and daemon.status == DaemonDescriptionStatus.running
+            and scheduled_action in (
+                utils.Action.NO_ACTION, utils.Action.RECONFIG
+            )
+        ):
+            sym_diff = set(curr_deps).symmetric_difference(last_deps)
+            if sym_diff and all(
+                s.startswith(HAPROXY_LOG_DEP_PREFIXES) for s in sym_diff
+            ):
+                logger.debug(
+                    'Reload HAProxy with SIGHUP: logging options changed (%s)',
+                    spec.service_name() if spec else daemon_type,
+                )
+                return self.get_haproxy_sighup_reload_step()
+
         if (
             action is not utils.Action.REDEPLOY
             and daemon_type == 'haproxy'
@@ -725,9 +770,5 @@ class IngressService(CephService):
                         '(%s)',
                         spec.service_name(),
                     )
-                    return utils.NextDaemonStep(
-                        utils.Action.RECONFIG,
-                        skip_restart_for_reconfig=True,
-                        send_signal_to_daemon='SIGHUP',
-                    )
+                    return self.get_haproxy_sighup_reload_step()
         return step
