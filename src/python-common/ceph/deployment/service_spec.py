@@ -8,11 +8,13 @@ from contextlib import contextmanager
 from functools import wraps
 from ipaddress import (
     IPv4Network,
+    IPv6Address,
     IPv6Network,
     ip_address,
     ip_interface,
     ip_network,
 )
+from urllib.parse import urlsplit
 from typing import (
     Any,
     Callable,
@@ -3051,7 +3053,7 @@ class MgmtGatewaySpec(ServiceSpec):
         #: Virtual IP address used for the management gateway in a high availability setup.
         self.virtual_ip = virtual_ip
         self.enable_health_check_endpoint = enable_health_check_endpoint
-        #: Address of the Paver appliance nginx in host:port form (e.g. "127.0.0.1:8988").
+        #: Address of the Paver appliance nginx in ip:port form (e.g. "127.0.0.1:8988").
         #: NOTE: a loopback address only works when the appliance runs on the same
         #: host as every mgmt-gateway daemon.  With multiple replicas or virtual_ip,
         #: use the appliance's routable IP (e.g. "192.168.100.100:8988").
@@ -3081,47 +3083,40 @@ class MgmtGatewaySpec(ServiceSpec):
         self._validate_ssl_protocols(self.ssl_protocols)
 
     def _validate_paver_endpoint(self, endpoint: Optional[str]) -> None:
+        """Validate an 'ip:port' paver endpoint (IPv4 or bracketed IPv6)."""
         if endpoint is None:
             return
-        if not isinstance(endpoint, str):
-            raise SpecValidationError(
-                f"Invalid paver_endpoint '{endpoint}': must be a string in host:port form "
-                f"(e.g. '127.0.0.1:8988')."
+
+        def _err(reason: str) -> SpecValidationError:
+            return SpecValidationError(
+                f"Invalid paver_endpoint '{endpoint}': {reason} "
+                f"(e.g. '10.0.0.5:8988' or '[fd00::5]:8988')."
             )
+
+        if not isinstance(endpoint, str) or not endpoint.isascii():
+            raise _err('must be an ASCII string in ip:port form')
         if '://' in endpoint:
-            raise SpecValidationError(
-                f"Invalid paver_endpoint '{endpoint}': must be host:port only, "
-                f"without a scheme (e.g. '127.0.0.1:8988', not 'http://127.0.0.1:8988')."
-            )
-        host, _, port_str = endpoint.rpartition(':')
-        if not (port_str.isascii() and port_str.isdigit()):
-            raise SpecValidationError(
-                f"Invalid paver_endpoint '{endpoint}': port must be a number "
-                f"(e.g. '127.0.0.1:8988')."
-            )
-        validate_port(int(port_str), 'paver_endpoint port')
-        # The value is rendered verbatim into an nginx 'proxy_pass': allow only an
-        # IPv4 address, a bracketed IPv6 address or a hostname (no DNS lookup here).
-        if host.startswith('['):
-            try:
-                is_valid_host = host.endswith(']') and ip_address(host[1:-1]).version == 6
-            except ValueError:
-                is_valid_host = False
-        else:
-            try:
-                is_valid_host = ip_address(host).version == 4
-            except ValueError:
-                # the last label of a hostname is never all digits, which also
-                # rejects malformed IPv4 literals such as '999.1.1.1'
-                is_valid_host = bool(
-                    re.fullmatch(r'(?!-)[A-Za-z0-9-]{1,63}(?<!-)'
-                                 r'(\.(?!-)[A-Za-z0-9-]{1,63}(?<!-))*', host)
-                ) and len(host) <= 253 and not host.rsplit('.', 1)[-1].isdigit()
-        if not is_valid_host:
-            raise SpecValidationError(
-                f"Invalid paver_endpoint '{endpoint}': host must be an IPv4 address, "
-                f"a bracketed IPv6 address (e.g. '[::1]:8988') or a hostname."
-            )
+            raise _err('must be ip:port only, without a scheme')
+
+        try:
+            parts = urlsplit(f'http://{endpoint}')
+            port = parts.port
+        except ValueError:
+            raise _err('malformed address or port (IPv6 addresses must be bracketed)')
+
+        # reject anything urlsplit would silently drop or strip (path, query, '@', whitespace)
+        if parts.netloc != endpoint or '@' in endpoint:
+            raise _err('must be ip:port only')
+        if not parts.hostname or port is None:
+            raise _err('must be in ip:port form')
+        validate_port(port, 'paver_endpoint port')
+
+        try:
+            ip = ip_address(parts.hostname)
+        except ValueError:
+            raise _err('address must be an IPv4 address or a bracketed IPv6 address')
+        if isinstance(ip, IPv6Address) and ip.scope_id:
+            raise _err('IPv6 zone IDs (e.g. %eth0) are not supported')
 
     def _validate_certificate(self, cert: Optional[str], name: str) -> None:
         if cert is not None and not isinstance(cert, str):

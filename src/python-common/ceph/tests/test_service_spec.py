@@ -1967,9 +1967,9 @@ def test_multiple_labels_to_from_string_and_json():
 
 @pytest.mark.parametrize("endpoint", [
     "127.0.0.1:8988",
+    "10.0.0.5:8988",
     "[::1]:8988",
-    "paver:8988",
-    "paver.example.com:8988",
+    "[fd00::5]:8988",
 ])
 def test_mgmt_gateway_paver_endpoint_valid(endpoint):
     spec = MgmtGatewaySpec(paver_endpoint=endpoint)
@@ -1991,6 +1991,16 @@ def test_mgmt_gateway_paver_endpoint_valid(endpoint):
     "host:0",
     "host:99999",
     "http://h:1",
+    "http://127.0.0.1:8988",
+    "https://127.0.0.1:8988",
+    "paver:8988",  # hostnames are not accepted, only IPs
+    "paver.example.com:8988",
+    "127.0.0.1:8988/x",
+    "127.0.0.1:8988;}",
+    "127.0.0.1:8988\n",
+    "u@127.0.0.1:8988",
+    "[fe80::1%eth0]:8988",  # zone IDs
+    "127.0.0.1:",
     8988,  # not a string
     ["127.0.0.1:8988"],
 ])
