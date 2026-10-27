@@ -5,6 +5,8 @@ export type OverviewValue = string | number | boolean | null | undefined;
 export interface OverviewField {
   /* Human-readable label shown for the field. */
   label: string;
+  /* Optional helper text shown next to the label. */
+  helperText?: string;
   /* Single value rendered for text/status fields. */
   value?: OverviewValue;
   /* Multiple values rendered when the field uses tag display. */
@@ -14,9 +16,10 @@ export interface OverviewField {
    * - `text`: plain text value.
    * - `status`: value with status styling and icon.
    * - `tags`: multiple values rendered as tags.
+   * - `password`: read-only masked password field.
    * - `link`: value rendered as a router link.
    */
-  type?: 'text' | 'status' | 'tags' | 'link';
+  type?: 'text' | 'status' | 'tags' | 'password' | 'link';
   /* Visual tone used by status rendering (icon/text styling). */
   status?: 'success' | 'warning' | 'danger' | 'info-circle';
   /* Fallback text shown when the value is empty. */

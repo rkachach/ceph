@@ -24,7 +24,6 @@ class ListPaginator:
     def doc(cls, default_limit: int) -> Dict[str, Tuple[type, str, bool, Any]]:
         """
         EndpointDoc parameters for the query parameters a paginated list takes:
-
             @EndpointDoc("...", parameters=ListPaginator.doc(default_limit=5))
         """
         return {
