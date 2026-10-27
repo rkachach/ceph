@@ -3083,6 +3083,11 @@ class MgmtGatewaySpec(ServiceSpec):
     def _validate_paver_endpoint(self, endpoint: Optional[str]) -> None:
         if endpoint is None:
             return
+        if not isinstance(endpoint, str):
+            raise SpecValidationError(
+                f"Invalid paver_endpoint '{endpoint}': must be a string in host:port form "
+                f"(e.g. '127.0.0.1:8988')."
+            )
         if '://' in endpoint:
             raise SpecValidationError(
                 f"Invalid paver_endpoint '{endpoint}': must be host:port only, "

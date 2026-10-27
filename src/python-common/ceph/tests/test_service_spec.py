@@ -14,6 +14,7 @@ from ceph.deployment.service_spec import (
     HostPlacementSpec,
     IngressSpec,
     IscsiServiceSpec,
+    MgmtGatewaySpec,
     NFSServiceSpec,
     NodeProxySpec,
     OAuth2ProxySpec,
@@ -1962,3 +1963,43 @@ def test_multiple_labels_to_from_string_and_json():
     assert placement.count_per_label == 2
     assert from_json_placement.count_per_label == 2
     assert from_string_placement.count_per_label == 2
+
+
+@pytest.mark.parametrize("endpoint", [
+    "127.0.0.1:8988",
+    "[::1]:8988",
+    "paver:8988",
+    "paver.example.com:8988",
+])
+def test_mgmt_gateway_paver_endpoint_valid(endpoint):
+    spec = MgmtGatewaySpec(paver_endpoint=endpoint)
+    spec.validate()
+    assert spec.paver_endpoint == endpoint
+
+
+@pytest.mark.parametrize("endpoint", [
+    "127.0.0.1",  # no port
+    "::1:8988",  # unbracketed IPv6
+    "h:1; x",
+    "h:1/x",
+    "a b:1",
+    "999.1.1.1:80",
+    "1.2.3.4.5:80",
+    "my_host:1",
+    "-bad:1",
+    "a..b:1",
+    "host:0",
+    "host:99999",
+    "http://h:1",
+    8988,  # not a string
+    ["127.0.0.1:8988"],
+])
+def test_mgmt_gateway_paver_endpoint_invalid(endpoint):
+    with pytest.raises(SpecValidationError, match="Invalid paver_endpoint"):
+        MgmtGatewaySpec(paver_endpoint=endpoint).validate()
+
+
+def test_mgmt_gateway_paver_endpoint_unset_is_valid():
+    spec = MgmtGatewaySpec()
+    spec.validate()
+    assert spec.paver_endpoint is None
