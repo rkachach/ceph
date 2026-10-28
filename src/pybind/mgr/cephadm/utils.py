@@ -42,7 +42,8 @@ GATEWAY_TYPES = ['iscsi', 'nfs', 'nvmeof', 'smb']
 # when you mean every gateway daemon type regardless of the image it uses.
 ALL_GATEWAY_TYPES = GATEWAY_TYPES + ['rgw']
 MONITORING_STACK_TYPES = ['node-exporter', 'prometheus',
-                          'alertmanager', 'grafana', 'loki', 'promtail', 'alloy']
+                          'alertmanager', 'grafana', 'loki', 'promtail', 'alloy',
+                          'pushgateway']
 MGMT_GATEWAY_STACK_TYPES = ['mgmt-gateway', 'oauth2-proxy']
 RESCHEDULE_FROM_OFFLINE_HOSTS_TYPES = ['haproxy', 'nfs', 'keepalived']
 
