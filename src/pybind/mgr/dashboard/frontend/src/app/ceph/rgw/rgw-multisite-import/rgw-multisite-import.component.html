@@ -134,8 +134,8 @@
         >
           <span i18n>Unmanaged</span>
           <cd-help-text i18n>
-            If set to true, the orchestrator will not start nor stop any daemon associated with
-            this service. Placement and all other properties will be ignored.
+            If set to true, the orchestrator will not start nor stop any daemon associated with this
+            service. Placement and all other properties will be ignored.
           </cd-help-text>
         </cds-checkbox>
       </div>
@@ -314,9 +314,9 @@
     let-control="control"
   >
     @if (control?.errors) {
-    @for (err of control.errors | keyvalue; track err.key) {
-    <span class="invalid-feedback">{{ INVALID_TEXTS[err.key] }}</span>
-    }
+      @for (err of control.errors | keyvalue; track err.key) {
+        <span class="invalid-feedback">{{ INVALID_TEXTS[err.key] }}</span>
+      }
     }
   </ng-template>
 </cds-modal>

@@ -1,31 +1,59 @@
-<cds-overflow-menu [customTrigger]="customTrigger"
-                   [flip]="true"
-                   description="">
-  <li class="cds--overflow-menu-options__option mb-2"
-      *ngIf="userPermission.create || userPermission.update || userPermission.delete">
-    <button routerLink="/user-management"
-            class="cds--overflow-menu-options__btn"
-            type="button"
-            i18n>User management</button>
+<cds-overflow-menu
+  [customTrigger]="customTrigger"
+  [flip]="true"
+  description=""
+>
+  <li
+    class="cds--overflow-menu-options__option mb-2"
+    *ngIf="userPermission.create || userPermission.update || userPermission.delete"
+  >
+    <button
+      routerLink="/user-management"
+      class="cds--overflow-menu-options__btn"
+      type="button"
+      i18n
+    >
+      User management
+    </button>
   </li>
-  <li class="cds--overflow-menu-options__option mb-2"
-      *ngIf="configOptPermission.read">
-    <button routerLink="/telemetry"
-            class="cds--overflow-menu-options__btn"
-            type="button"
-            i18n>Telemetry configuration</button>
+  <li
+    class="cds--overflow-menu-options__option mb-2"
+    *ngIf="configOptPermission.read"
+  >
+    <button
+      routerLink="/telemetry"
+      class="cds--overflow-menu-options__btn"
+      type="button"
+      i18n
+    >
+      Telemetry configuration
+    </button>
   </li>
-  <li class="cds--overflow-menu-options__option mb-2"
-      *ngIf="userPermission.read && environment.build === 'ibm'">
-    <button class="cds--overflow-menu-options__btn"
-            (click)="openCallHomeModal()"
-            i18n>IBM Call Home</button>
+  <li
+    class="cds--overflow-menu-options__option mb-2"
+    *ngIf="userPermission.read && environment.build === 'ibm'"
+  >
+    <button
+      class="cds--overflow-menu-options__btn"
+      type="button"
+      (click)="openCallHomeModal()"
+      i18n
+    >
+      IBM Call Home
+    </button>
   </li>
-  <li class="cds--overflow-menu-options__option mb-2"
-      *ngIf="userPermission.read && environment.build === 'ibm'">
-    <button class="cds--overflow-menu-options__btn"
-            (click)="openSIModal()"
-            i18n>IBM Storage Insights</button>
+  <li
+    class="cds--overflow-menu-options__option mb-2"
+    *ngIf="userPermission.read && environment.build === 'ibm'"
+  >
+    <button
+      class="cds--overflow-menu-options__btn"
+      type="button"
+      (click)="openSIModal()"
+      i18n
+    >
+      IBM Storage Insights
+    </button>
   </li>
 </cds-overflow-menu>
 

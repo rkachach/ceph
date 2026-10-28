@@ -55,7 +55,8 @@ const DEBOUNCE_TIMER = 300;
 })
 export class CephfsSnapshotscheduleFormComponent
   extends CdForm
-  implements OnInit, OnChanges, TearsheetStep {
+  implements OnInit, OnChanges, TearsheetStep
+{
   @Input() embedded = false;
   @Input() hideDirectory = false;
 
@@ -453,7 +454,7 @@ export class CephfsSnapshotscheduleFormComponent
       const repeatFrequency = frm.get('repeatFrequency');
       const repeatInterval = frm.get('repeatInterval');
       const directoryPath = this.hideDirectory
-        ? directory?.getRawValue?.() ?? directory?.value
+        ? (directory?.getRawValue?.() ?? directory?.value)
         : directory?.value;
 
       if (this.isEdit) {

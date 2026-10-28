@@ -118,9 +118,10 @@ export class RgwMultisiteWizardComponent implements OnInit {
           .flat()
           .filter((cluster) => cluster['url'] !== currentUrl);
         this.isMultiClusterConfigured = this.clusterDetailsArray.length > 0;
-        this.stepTitles = (this.isMultiClusterConfigured
-          ? STEP_TITLES_MULTI_CLUSTER_CONFIGURED
-          : STEP_TITLES_SINGLE_CLUSTER
+        this.stepTitles = (
+          this.isMultiClusterConfigured
+            ? STEP_TITLES_MULTI_CLUSTER_CONFIGURED
+            : STEP_TITLES_SINGLE_CLUSTER
         ).map((label) => ({ label }));
         this.selectedCluster = this.isMultiClusterConfigured
           ? this.clusterDetailsArray[0]['name']

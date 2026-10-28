@@ -110,8 +110,7 @@ export interface ListenerItem {
 }
 
 export type NvmeofInitiatorsResponse =
-  | NvmeofSubsystemInitiator[]
-  | { hosts?: NvmeofSubsystemInitiator[] };
+  NvmeofSubsystemInitiator[] | { hosts?: NvmeofSubsystemInitiator[] };
 
 export function normalizeInitiators(
   initiators: NvmeofInitiatorsResponse

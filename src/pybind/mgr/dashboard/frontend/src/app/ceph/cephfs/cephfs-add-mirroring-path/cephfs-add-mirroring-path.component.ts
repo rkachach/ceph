@@ -71,8 +71,7 @@ export class CephfsAddMirroringPathComponent implements OnInit {
       this.fsName = fsName;
     }
     const navState = this.router.lastSuccessfulNavigation?.extras?.state as
-      | { returnUrl?: string }
-      | undefined;
+      { returnUrl?: string } | undefined;
     this.returnUrl = navState?.returnUrl ?? (history.state?.['returnUrl'] as string) ?? null;
   }
 

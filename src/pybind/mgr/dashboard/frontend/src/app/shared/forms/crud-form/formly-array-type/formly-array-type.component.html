@@ -1,14 +1,26 @@
 <div class="mb-3">
-  <legend *ngIf="props.label"
-          class="cd-header mt-1"
-          i18n>{{ props.label }}</legend>
-  <p *ngIf="props.description"
-     i18n>{{ props.description }}</p>
+  <legend
+    *ngIf="props.label"
+    class="cd-header mt-1"
+    i18n
+  >
+    {{ props.label }}
+  </legend>
+  <p
+    *ngIf="props.description"
+    i18n
+  >
+    {{ props.description }}
+  </p>
 
-  <div *ngFor="let field of field.fieldGroup; let i = index"
-       class="d-flex">
-    <formly-field class="col"
-                  [field]="field"></formly-field>
+  <div
+    *ngFor="let field of field.fieldGroup; let i = index"
+    class="d-flex"
+  >
+    <formly-field
+      class="col"
+      [field]="field"
+    ></formly-field>
     <div class="action-btn">
       <button
         class="btn btn-light ms-1"
@@ -42,9 +54,11 @@
     </button>
   </div>
 
-  <span class="invalid-feedback"
-        role="alert"
-        *ngIf="showError && formControl.errors">
+  <span
+    class="invalid-feedback"
+    role="alert"
+    *ngIf="showError && formControl.errors"
+  >
     <formly-validation-message [field]="field"></formly-validation-message>
   </span>
 </div>
