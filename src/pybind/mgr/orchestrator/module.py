@@ -2161,6 +2161,7 @@ Usage:
                             ssl: Optional[bool] = True,
                             enable_auth: Optional[bool] = False,
                             virtual_ip: Optional[str] = None,
+                            paver_endpoint: Optional[str] = None,
                             placement: Optional[str] = None,
                             unmanaged: bool = False,
                             dry_run: bool = False,
@@ -2178,6 +2179,7 @@ Usage:
             virtual_ip=virtual_ip,
             ssl=ssl,
             enable_auth=enable_auth,
+            paver_endpoint=paver_endpoint,
             preview_only=dry_run
         )
 
