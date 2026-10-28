@@ -327,7 +327,7 @@ Create Share
 
 .. prompt:: bash #
 
-   ceph smb share create <cluster_id> <share_id> <cephfs_volume> <path> [--share-name=<share_name>] [--subvolume=<subvolume>] [--readonly] [--case-insensitive=<case_insensitive>]
+   ceph smb share create <cluster_id> <share_id> <cephfs_volume> <path> [--share-name=<share_name>] [--subvolume=<subvolume>] [--readonly] [--case-insensitive=<case_insensitive>] [--acl-support={default,disabled}]
 
 Create a new SMB share, hosted by the named cluster, that maps to the given
 CephFS volume and path.
@@ -357,6 +357,11 @@ case_insensitive
     value may be one of ``warn`` (the default), ``ignore``, or ``require``.
     See the description for the `case_insensitive`_ field of the share spec
     for details.
+acl_support
+    Optional. Configures NTFS-style ACL behavior. The value may be one of
+    ``default`` or ``disabled``. If not given the cluster's default is used.
+    See the description for the `acl_support`_ field of the share spec for
+    details.
 
 
 Examples
@@ -394,7 +399,7 @@ Create RGW Share
 
 .. prompt:: bash #
 
-   ceph smb share create rgw <cluster_id> <share_id> <bucket> [--share-name=<share_name>] [--user-id=<user_id>] [--readonly]
+   ceph smb share create rgw <cluster_id> <share_id> <bucket> [--share-name=<share_name>] [--user-id=<user_id>] [--readonly] [--acl-support={default,disabled}]
 
 Create a new SMB share, hosted by the named cluster, that maps to a RADOS
 Gateway (RGW) bucket. This allows S3-compatible object storage to be accessed
@@ -416,6 +421,11 @@ user_id
     will attempt to determine the bucket owner automatically.
 readonly
     Creates a read-only share
+acl_support
+    Optional. Configures NTFS-style ACL behavior. The value may be one of
+    ``default`` or ``disabled``. If not given the cluster's default is used.
+    See the description for the `acl_support`_ field of the share spec for
+    details.
 
 Examples
 ~~~~~~~~
@@ -905,6 +915,21 @@ public_addrs
         a host. Run ``cephadm list-networks`` for an example of these mappings.
         If destination is not supplied, the network is automatically determined
         using the address value supplied and taken as the destination.
+share_defaults:
+    Optional. An object containing default values for configuring shares
+    within the cluster. A value set here applies to all shares within
+    this cluster unless that share explicitly sets the equivalent field
+    in the share resource.
+
+    Fields:
+
+    acl_support
+        Optional. Configures NTFS-style ACL behavior. The value may be one of
+        ``default`` or ``disabled``. If not given ``default`` is assumed. See
+        the description for the `acl_support`_ field of the share spec for
+        details.
+        This value may only be set once, on new clusters. See
+        :ref:`smb-auth-id-mapping-perms` for more information on this topic.
 remote_control
     Optional object. This object configures an SMB cluster to deploy an extra
     ``remote-control`` service. This service provides a gRPC server that
@@ -1177,6 +1202,17 @@ max_connections
     Optional integer. Specifies the maximum number of simultaneous client
     connections to a specific share. The default value is 0 and it indicates
     that there is no limit on the number of connections
+_`acl_support`
+    Optional. Configures NTFS-style ACL behavior. The value may be one of
+    ``default`` or ``disabled``. If left unset the cluster's value (from
+    share_defaults) is used.
+    The ``default`` ACL support mode provides full NTFS-style ACL emulation.
+    This is generally the behavior most SMB users want.
+    The ``disabled`` ACL support mode disables NTFS-style ACL emulation and
+    converts the native permissions of the underlying storage to be dynamically
+    translated to NT-Style ACLs automatically.
+    This value may only be set once, on new shares. See
+    :ref:`smb-auth-id-mapping-perms` for more information on this topic.
 cephfs
     Object. Configures CephFS-backed storage for the share. Either a ``cephfs``
     or ``rgw`` object must be specified, but not both.
@@ -1231,7 +1267,9 @@ cephfs
         connect to CephFS. ``samba-vfs`` automatically selects the preferred VFS
         based implementation, currently ``samba-vfs/proxied``. This option is
         suitable for the majority of use cases and can be left unspecified for most
-        shares.
+        shares. When a proxied provider is in use, cephadm automatically
+        deploys a ``cephfs-proxy`` sidecar next to each Samba instance;
+        see :ref:`smb-cephfs-proxy`.
     qos
         Optional object. Quality of Service settings for the share.
 
@@ -1972,6 +2010,77 @@ at the prompt. Refer to the `smbclient documentation`_ for more details.
 
 .. _smbclient documentation:
    https://www.samba.org/samba/docs/current/man-html/smbclient.1.html
+
+.. _smb-cephfs-proxy:
+
+The CephFS Proxy Sidecar
+========================
+
+When a cluster hosts CephFS-backed shares that use the default
+``samba-vfs/proxied`` provider (see the ``provider`` share field
+above), the smb module adds the ``cephfs-proxy`` feature to the smb
+service specification that it generates, and cephadm deploys a
+``cephfs-proxy`` sidecar container alongside each Samba instance. No
+operator action is needed, and the sidecar is not a separate
+orchestrator service. The sidecar always runs on the same host as
+its Samba instance and shares that instance's ``/run`` mount and
+namespaces.
+
+The sidecar container runs the ``libcephfsd`` daemon. Unlike the
+Samba containers, which use images from the samba-container project,
+the sidecar uses the Ceph container image; the ``smb`` service
+intentionally runs containers from both images. Without the proxy,
+every SMB client connection opens its own ``libcephfs`` instance
+with its own private cache, which can consume large amounts of
+memory on busy servers. The proxy multiplexes the client connections
+over shared CephFS mounts for connections with identical
+configuration, serving a greater number of concurrent clients with
+fewer server-side resources. When the number of clients is very
+large, there may be some impact to individual client performance.
+
+Points useful when troubleshooting:
+
+* The proxy listens on the UNIX socket ``/run/libcephfsd.sock``
+  inside the ``/run`` mount that the smb instance's containers
+  share.
+* The daemon binary is ``/usr/sbin/libcephfsd``. It runs as a
+  sidecar container in the ``smb`` service, with a ``proxy`` suffix
+  in the container name.
+* The proxy is only deployed when at least one share uses the
+  proxied provider. Shares using ``samba-vfs/classic`` or
+  ``samba-vfs/new`` connect to CephFS directly from the Samba
+  container.
+
+For design details, see the developer documentation in
+``doc/dev/libcephfs_proxy.rst``.
+
+
+.. _smb-auth-id-mapping-perms:
+
+SMB Authentication, ID Mapping, and Permissions
+================================================
+
+The Samba suite, which Ceph's SMB support is based on, provides the ability to
+map between the typical UID/GID and permission bits model of UNIX-like systems
+and the NTFS model of SIDs and ACLs. This permission model makes it possible to
+easily authenticate using Windows systems and protocols and rely upon NTFS ACLs
+for access control to files and directories.
+
+Generally, the extra permission metadata Samba needs is written alongside the
+files and directories as xattrs. Additionally, the mapped UID and GID values
+will be stored in the standard file and directory metadata. This metadata is
+valuable as it defines who can access what in each Share. This is also why
+certain settings can only be set once for Cluster and Share resources. If these
+values could be trivially changed there would be great risk to producing
+incorrect mappings that might also include invalid access.
+
+Fields that may not be changed after resource creation, due to risk of
+invalidating permissions metadata, are:
+
+* Cluster resource - auth_mode
+* Cluster resource - share_defaults.acl_support
+* Share resource - acl_support
+
 
 .. _smb-remote-control:
 

@@ -10,6 +10,7 @@ from ceph.deployment.service_spec import (
     MgmtGatewaySpec,
     OAuth2ProxySpec
 )
+from cephadm.services.mgmt_gateway import MgmtGatewayService
 from cephadm.services.service_registry import service_registry
 from cephadm.tests.fixtures import with_host, with_service, async_side_effect
 from cephadm.tlsobject_types import TLSCredentials
@@ -841,3 +842,82 @@ class TestMgmtGateway:
                 assert 'tcp_ports' in deployed['params']
                 assert deployed['params']['tcp_ports'] == [HTTPS_PORT]
                 assert deployed['meta']['ports'] == [HTTPS_PORT]
+
+
+class TestMgmtGatewayPaverEndpoint:
+    NGINX_TEMPLATE = 'services/mgmt-gateway/nginx.conf.j2'
+    SERVER_TEMPLATE = 'services/mgmt-gateway/external_server.conf.j2'
+    PAVER_ENDPOINT = '127.0.0.1:8988'
+
+    def _render_nginx(self, mgr, paver_endpoint=None):
+        return mgr.template.render(self.NGINX_TEMPLATE, {
+            'dashboard_endpoints': ['host1:8443'],
+            'prometheus_endpoints': ['host1:9095'],
+            'alertmanager_endpoints': ['host1:9093'],
+            'grafana_endpoints': ['host1:3000'],
+            'oauth2_proxy_endpoints': [],
+            'service_discovery_endpoints': ['host1:8765'],
+            'paver_endpoint': paver_endpoint,
+        })
+
+    def _render_server(self, mgr, paver_endpoint=None, dashboard_endpoints=('host1:8443',)):
+        return mgr.template.render(self.SERVER_TEMPLATE, {
+            'spec': MgmtGatewaySpec(paver_endpoint=paver_endpoint),
+            'internal_port': MgmtGatewayService.INTERNAL_SERVICE_PORT,
+            'dashboard_scheme': 'https',
+            'dashboard_endpoints': list(dashboard_endpoints),
+            'grafana_scheme': 'https',
+            'prometheus_scheme': 'https',
+            'alertmanager_scheme': 'https',
+            'prometheus_endpoints': ['host1:9095'],
+            'alertmanager_endpoints': ['host1:9093'],
+            'grafana_endpoints': ['host1:3000'],
+            'service_discovery_endpoints': ['host1:8765'],
+            'enable_oauth2_proxy': False,
+            'paver_endpoint': paver_endpoint,
+        })
+
+    def test_nginx_conf_has_upgrade_map_only_when_paver_endpoint_set(self, cephadm_module: CephadmOrchestrator):
+        with_paver = self._render_nginx(cephadm_module, self.PAVER_ENDPOINT)
+        without_paver = self._render_nginx(cephadm_module)
+
+        assert 'map $http_upgrade $connection_upgrade' in with_paver
+        assert 'connection_upgrade' not in without_paver
+
+    def test_server_conf_has_paver_locations_when_paver_endpoint_set(self, cephadm_module: CephadmOrchestrator):
+        conf = self._render_server(cephadm_module, self.PAVER_ENDPOINT)
+
+        assert 'location /cai/ {' in conf
+        assert 'location /paver/ {' in conf
+        assert f'proxy_pass http://{self.PAVER_ENDPOINT}/paver/;' in conf
+        assert 'proxy_pass https://dashboard_servers;' in conf
+        assert 'proxy_set_header Connection $connection_upgrade;' in conf
+
+    def test_server_conf_omits_cai_without_dashboard_endpoints(self, cephadm_module: CephadmOrchestrator):
+        conf = self._render_server(cephadm_module, self.PAVER_ENDPOINT, dashboard_endpoints=())
+
+        assert 'location /cai/' not in conf
+        assert 'location /paver/ {' in conf
+
+    def test_server_conf_has_no_paver_locations_when_unset(self, cephadm_module: CephadmOrchestrator):
+        conf = self._render_server(cephadm_module)
+
+        assert '/cai/' not in conf
+        assert '/paver/' not in conf
+        assert 'connection_upgrade' not in conf
+
+    def test_get_dependencies_includes_paver_endpoint_only_when_set(self, cephadm_module: CephadmOrchestrator):
+        with_paver = MgmtGatewayService.get_dependencies(
+            cephadm_module, MgmtGatewaySpec(paver_endpoint=self.PAVER_ENDPOINT))
+        without_paver = MgmtGatewayService.get_dependencies(cephadm_module, MgmtGatewaySpec())
+
+        assert f'paver_endpoint: {self.PAVER_ENDPOINT}' in with_paver
+        assert not any(d.startswith('paver_endpoint') for d in without_paver)
+
+    def test_get_dependencies_changes_with_paver_endpoint(self, cephadm_module: CephadmOrchestrator):
+        first = MgmtGatewayService.get_dependencies(
+            cephadm_module, MgmtGatewaySpec(paver_endpoint='127.0.0.1:8988'))
+        second = MgmtGatewayService.get_dependencies(
+            cephadm_module, MgmtGatewaySpec(paver_endpoint='127.0.0.1:9000'))
+
+        assert first != second
