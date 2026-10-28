@@ -3,6 +3,7 @@ from asyncio import gather
 import json
 import logging
 import time
+import datetime
 import uuid
 from dataclasses import dataclass, field, asdict
 from typing import TYPE_CHECKING, Optional, Dict, List, Tuple, Any, cast, Set, Union
@@ -19,9 +20,12 @@ from cephadm.utils import (
     CEPH_UPGRADE_ORDER,
     CEPH_TYPES,
     CEPH_IMAGE_TYPES,
+    INGRESS_TYPES,
     NON_CEPH_IMAGE_TYPES,
     MONITORING_STACK_TYPES,
     GATEWAY_TYPES,
+    ALL_GATEWAY_TYPES,
+    SERIAL_UPGRADE_DAEMON_TYPES,
     ALLOWED_CIPHERS,
     SERVICE_CIPHER,
     allowed_ciphers_are_aes256k_only,
@@ -29,6 +33,7 @@ from cephadm.utils import (
 )
 from cephadm.ssh import HostConnectionError
 from orchestrator import OrchestratorError, DaemonDescription, DaemonDescriptionStatus, daemon_type_to_service
+from ceph.cephadm.version_entry import UpgradeStatus
 
 from mgr_module import MonCommandFailed
 
@@ -615,8 +620,17 @@ class CephadmUpgrade:
         if any(not d.container_image_digests for d in daemons if d.daemon_type == 'mgr'):
             return '', []
 
-        completed_daemons = [(d.daemon_type, any(d in self.upgrade_state.target_digests for d in (
-            d.container_image_digests or []))) for d in daemons if d.daemon_type]
+        completed_daemons = []
+        for d in daemons:
+            if not d.daemon_type:
+                continue
+            if d.daemon_type in INGRESS_TYPES:
+                completed = any(dig in self.upgrade_state.target_digests
+                                for dig in (d.deployed_by or []))
+            else:
+                completed = any(dig in self.upgrade_state.target_digests
+                                for dig in (d.container_image_digests or []))
+            completed_daemons.append((d.daemon_type, completed))
 
         done = len([True for completion in completed_daemons if completion[1]])
 
@@ -1078,6 +1092,9 @@ class CephadmUpgrade:
                       hosts: Optional[List[str]] = None, services: Optional[List[str]] = None, limit: Optional[int] = None,
                       bucket_type: Optional[str] = None, bucket_name: Optional[str] = None,
                       no_osd_flags: bool = False, automatically_accept_license: bool = False) -> str:
+        # params variable needs to be at the top to only capture the parameters
+        params = locals()
+
         fail_fs_value = cast(bool, self.mgr.get_module_option_ex(
             'orchestrator', 'fail_fs', False))
         if self.mgr.mode != 'root':
@@ -1226,6 +1243,13 @@ class CephadmUpgrade:
         self._save_upgrade_state()
         self._clear_upgrade_health_checks()
         self.mgr.event.set()
+        # Stores upgrade attempt in version tracker
+        self.mgr.version_tracker.add_cluster_version(
+            version=target_name,
+            time=datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%d %H:%M:%S'),
+            status=UpgradeStatus.STARTED,
+            params={k: v for k, v in params.items() if k != 'self'}
+        )
         return 'Initiating upgrade to %s' % (target_name)
 
     def _validate_upgrade_filters(self, target_name: str, daemon_types: Optional[List[str]] = None, hosts: Optional[List[str]] = None, services: Optional[List[str]] = None) -> None:
@@ -1364,6 +1388,7 @@ class CephadmUpgrade:
 
         target_image = self.target_image
         self.mgr.log.info('Upgrade: Stopped')
+        self.mgr.version_tracker.update_cluster_version_status(upgrade_state=self.upgrade_state, status=UpgradeStatus.STOPPED)
         self.upgrade_state = None
         self._ok_to_upgrade_osds_in_crush_bucket = None
         self._save_upgrade_state()
@@ -1984,10 +2009,58 @@ class CephadmUpgrade:
 
         return (need_upgrade_self, need_upgrade, need_upgrade_deployer, done)
 
+    def _limit_gateway_upgrade_batch(
+        self, to_upgrade: List[Tuple[DaemonDescription, bool]]
+    ) -> List[Tuple[DaemonDescription, bool]]:
+        # Cap the batch at mgr/cephadm/max_gateway_upgrades_per_pass;
+        # the rest is picked up by the following upgrade passes.
+        max_batch = self.mgr.max_gateway_upgrades_per_pass
+        if max_batch <= 0 or len(to_upgrade) <= max_batch:
+            return to_upgrade
+        daemon_types = {str(d_entry[0].daemon_type) for d_entry in to_upgrade}
+        if not daemon_types.issubset(ALL_GATEWAY_TYPES):
+            return to_upgrade
+
+        batch: List[Tuple[DaemonDescription, bool]] = []
+        if daemon_types == {'nfs'}:
+            # The first service is always included, even when it alone is
+            # larger than the limit, otherwise the upgrade would not progress.
+            by_service: Dict[str, List[Tuple[DaemonDescription, bool]]] = {}
+            for d_entry in to_upgrade:
+                by_service.setdefault(d_entry[0].service_name(), []).append(d_entry)
+
+            for service_name, entries in by_service.items():
+                if batch and len(batch) + len(entries) > max_batch:
+                    break
+                if not batch and len(entries) > max_batch:
+                    logger.warning(
+                        'Upgrade: Service %s has %d daemons, more than '
+                        'max_gateway_upgrades_per_pass (%d). All of its daemons are '
+                        'upgraded in this pass, as an nfs service is never split '
+                        'across passes.',
+                        service_name, len(entries), max_batch)
+                batch.extend(entries)
+        else:
+            batch = to_upgrade[:max_batch]
+
+        logger.info(
+            'Upgrade: Upgrading %d of %d %s daemons in this pass '
+            '(service(s) %s, max_gateway_upgrades_per_pass %d)',
+            len(batch), len(to_upgrade), ','.join(sorted(daemon_types)),
+            ','.join(dict.fromkeys(d_entry[0].service_name() for d_entry in batch)),
+            max_batch)
+        return batch
+
     # return True if the upgrade is safe to proceed, False otherwise
     # to_upgrade is a list of daemons that need to be upgraded
     def _to_upgrade(self, need_upgrade: List[Tuple[DaemonDescription, bool]], target_image: str) -> Tuple[bool, List[Tuple[DaemonDescription, bool]]]:
         to_upgrade: List[Tuple[DaemonDescription, bool]] = []
+
+        # Track RGWs already selected on each host so that daemons with
+        # overlapping listeners are not restarted in the same batch.
+        # RGWs using the same port on different explicit IPs are independent
+        # listeners and may be upgraded together.
+        selected_rgws_by_host: Dict[str, List[DaemonDescription]] = {}
         known_ok_to_stop: List[str] = []
         known_ok_to_upgrade: List[str] = []
         self._ok_to_upgrade_all_osds_upgraded = False
@@ -2086,6 +2159,40 @@ class CephadmUpgrade:
             ):
                 continue
 
+            if d.daemon_type == 'rgw' and d.ports:
+                selected_rgws = selected_rgws_by_host.setdefault(d.hostname, [])
+
+                conflicting_rgw = None
+                shared_ports: Set[int] = set()
+
+                for selected in selected_rgws:
+                    ports = set(d.ports) & set(selected.ports or [])
+                    if not ports:
+                        continue
+
+                    # Different explicit bind IPs are independent listeners.
+                    # If either IP is unset, treat it as a wildcard listener
+                    # which conflicts with every address on the shared port.
+                    if d.ip and selected.ip and d.ip != selected.ip:
+                        continue
+
+                    conflicting_rgw = selected
+                    shared_ports = ports
+                    break
+
+                if conflicting_rgw:
+                    logger.info(
+                        'Upgrade: Deferring %s to a later pass because %s on host %s '
+                        'has an overlapping listener on port(s) %s',
+                        d.name(),
+                        conflicting_rgw.name(),
+                        d.hostname,
+                        sorted(shared_ports),
+                    )
+                    continue
+
+                selected_rgws.append(d)
+
             to_upgrade.append(d_entry)
 
             # ACADIA BEGIN: Enable parallel MDS upgrades
@@ -2105,14 +2212,19 @@ class CephadmUpgrade:
             # 1. Limit how many core daemons get queued in a single pass without
             #    a mon-supplied peer batch in known_ok_to_stop.
             # 2. Yield between batches of core daemons to allow the mon to catch up.
-            if d.daemon_type in ['osd', 'mds', 'mon'] and not known_ok_to_stop:
+            # Ingress daemons (haproxy, keepalived) are also rate-limited to
+            # one-at-a-time to preserve HA during upgrade: redeploying all
+            # instances simultaneously would take down the VIP and all client
+            # connections.  There is no ceph ok-to-stop for these types, so
+            # known_ok_to_stop is always empty and the break always fires.
+            if d.daemon_type in SERIAL_UPGRADE_DAEMON_TYPES and not known_ok_to_stop:
                 # osd ok-to-upgrade batch is not empty, so keep looping to
                 # add more OSDs to the batch
                 if d.daemon_type == 'osd' and self._upgrade_uses_ok_to_upgrade_for_osds() and (len(known_ok_to_upgrade) > 0):
                     continue  # do not break
                 break
 
-        return True, to_upgrade
+        return True, self._limit_gateway_upgrade_batch(to_upgrade)
 
     async def _redeploy_daemons_per_host(
         self,
@@ -2853,6 +2965,7 @@ class CephadmUpgrade:
         self._restore_osd_flags_after_upgrade()
 
         logger.info('Upgrade: Complete!')
+        self.mgr.version_tracker.update_cluster_version_status(upgrade_state=self.upgrade_state, status=UpgradeStatus.COMPLETE)
         if self.upgrade_state.progress_id:
             self.mgr.remote('progress', 'complete',
                             self.upgrade_state.progress_id)
@@ -3009,7 +3122,7 @@ class CephadmUpgrade:
                         # no ceph daemons need upgrade
                         need_upgrade_names = [d[0].name() for d in need_upgrade] + \
                             [d[0].name() for d in need_upgrade_deployer]
-                        dds = [d for d in self.mgr.cache.get_daemons_by_type(
+                        dds = [d for d in self.mgr.cache.get_daemons_by_daemon_type(
                             daemon_type) if d.name() not in need_upgrade_names]
                         _, ___, n2, ____ = self._detect_need_upgrade(dds, target_digests, target_image)
                         need_upgrade_deployer += n2
@@ -3064,7 +3177,7 @@ class CephadmUpgrade:
             # types. If we haven't actually finished upgrading all the daemons
             # of this type, we should exit the loop here
             _, n1, n2, _ = self._detect_need_upgrade(
-                self.mgr.cache.get_daemons_by_type(daemon_type), target_digests, target_image)
+                self.mgr.cache.get_daemons_by_daemon_type(daemon_type), target_digests, target_image)
             if n1 or n2:
                 continue
 

@@ -313,6 +313,7 @@ class NFSCluster:
             port: Optional[int] = None,
             cluster_qos_config: Optional[Dict[str, Union[str, bool, int]]] = None,
             enable_nfsv3: bool = False,
+            enable_nfs_metrics: bool = False,
             ssl: bool = False,
             ssl_cert: Optional[str] = None,
             ssl_key: Optional[str] = None,
@@ -366,6 +367,7 @@ class NFSCluster:
                                   enable_haproxy_protocol=enable_haproxy_protocol,
                                   cluster_qos_config=cluster_qos_config,
                                   enable_nfsv3=enable_nfsv3,
+                                  enable_nfs_metrics=enable_nfs_metrics,
                                   ssl=ssl,
                                   ssl_cert=ssl_cert,
                                   ssl_key=ssl_key,
@@ -404,6 +406,7 @@ class NFSCluster:
                                   port=port,
                                   cluster_qos_config=cluster_qos_config,
                                   enable_nfsv3=enable_nfsv3,
+                                  enable_nfs_metrics=enable_nfs_metrics,
                                   ssl=ssl,
                                   ssl_cert=ssl_cert,
                                   ssl_key=ssl_key,
@@ -450,6 +453,7 @@ class NFSCluster:
             port: Optional[int] = None,
             cluster_qos_config: Optional[Dict[str, Union[str, bool, int]]] = None,
             enable_nfsv3: bool = False,
+            enable_nfs_metrics: bool = False,
             ssl: bool = False,
             ssl_cert: Optional[str] = None,
             ssl_key: Optional[str] = None,
@@ -499,6 +503,7 @@ class NFSCluster:
                     port=port,
                     cluster_qos_config=cluster_qos_config,
                     enable_nfsv3=enable_nfsv3,
+                    enable_nfs_metrics=enable_nfs_metrics,
                     ssl=ssl,
                     ssl_cert=ssl_cert,
                     ssl_key=ssl_key,
@@ -533,6 +538,15 @@ class NFSCluster:
                 orchestrator.raise_if_exception(completion)
                 completion = self.mgr.remove_service('nfs.' + cluster_id)
                 orchestrator.raise_if_exception(completion)
+                self.delete_config_obj(cluster_id)
+                return
+            # The NFS service may have already been removed via 'ceph orch rm'.
+            # Check if orphaned RADOS config objects remain and clean them up.
+            if self._rados(cluster_id).has_objects():
+                log.warning(
+                    f"NFS cluster '{cluster_id}' not found in orchestrator but RADOS objects "
+                    f"still exist. Cleaning up orphaned objects."
+                )
                 self.delete_config_obj(cluster_id)
                 return
             raise NonFatalError("Cluster does not exist")

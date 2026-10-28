@@ -192,6 +192,7 @@ class ServiceType(enum.Enum):
     loki = 'loki'
     promtail = 'promtail'
     alloy = 'alloy'
+    pushgateway = 'pushgateway'
     mds = 'mds'
     rgw = 'rgw'
     nfs = 'nfs'
@@ -340,6 +341,7 @@ def preview_table_services(data: List) -> str:
     table.align = 'l'
     table.left_padding_width = 0
     table.right_padding_width = 2
+    table.max_width = 30
     for item in data:
         if item.get('warning'):
             continue
@@ -1737,7 +1739,7 @@ Usage:
     @OrchestratorCLICommand.Write('orch osd rebuild')
     def _osd_rebuild(self, hostname: str, osd_id: str, rebuild_osds_sharing_devices: bool = False) -> HandleCommandResult:
         """Rebuild OSD. OSD must have been created after this command was added"""
-        completion = self.osd_rebuild(hostname, osd_id)
+        completion = self.osd_rebuild(hostname, osd_id, rebuild_osds_sharing_devices)
         res = raise_if_exception(completion)
 
         return HandleCommandResult(stdout=res)
@@ -1914,7 +1916,15 @@ Usage:
             raise OrchestratorError('The mon and mgr services cannot be removed')
         completion = self.remove_service(service_name, force=force)
         raise_if_exception(completion)
-        return HandleCommandResult(stdout=completion.result_str())
+        result = completion.result_str()
+        if service_name.startswith('nfs.'):
+            cluster_id = service_name[len('nfs.'):]
+            result += (
+                f"\n\nWARNING: 'ceph orch rm {service_name}' only removes the NFS service daemon.\n"
+                f"Associated resources (RADOS config objects, exports, ingress service) will NOT be cleaned up.\n"
+                f"Use 'ceph nfs cluster rm {cluster_id}' for full resource cleanup."
+            )
+        return HandleCommandResult(stdout=result)
 
     @OrchestratorCLICommand.Write('orch apply')
     def apply_misc(self,
@@ -2161,6 +2171,7 @@ Usage:
                             ssl: Optional[bool] = True,
                             enable_auth: Optional[bool] = False,
                             virtual_ip: Optional[str] = None,
+                            paver_endpoint: Optional[str] = None,
                             placement: Optional[str] = None,
                             unmanaged: bool = False,
                             dry_run: bool = False,
@@ -2178,6 +2189,7 @@ Usage:
             virtual_ip=virtual_ip,
             ssl=ssl,
             enable_auth=enable_auth,
+            paver_endpoint=paver_endpoint,
             preview_only=dry_run
         )
 
