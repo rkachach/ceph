@@ -110,7 +110,7 @@
             ],
             "stylePreprocessorOptions": {
               "includePaths": [
-                "src/styles",
+                "src",
                 "."
               ]
             },
@@ -141,7 +141,9 @@
               ],
               "stylePreprocessorOptions": {
                 "includePaths": [
-                  "src/redhat"
+                  "src/redhat",
+                  "src",
+                  "."
                 ]
               },
               "outputPath": "dist-redhat"
@@ -158,8 +160,6 @@
               "sourceMap": false,
               "namedChunks": false,
               "extractLicenses": true,
-              "vendorChunk": false,
-              "buildOptimizer": true,
               "fileReplacements": [
                 {
                   "replace": "src/environments/environment.ts",
@@ -168,7 +168,9 @@
               ],
               "stylePreprocessorOptions": {
                 "includePaths": [
-                  "src/ibm"
+                  "src/ibm",
+                  "src",
+                  "."
                 ]
               },
               "outputPath": "dist-ibm"
