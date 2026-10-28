@@ -128,6 +128,7 @@ from .configchecks import CephadmConfigChecks
 from .offline_watcher import OfflineHostWatcher
 from .tuned_profiles import TunedProfileUtils
 from .ceph_volume import CephVolume
+from .version_tracker import VersionTracker
 
 try:
     import asyncssh
@@ -181,6 +182,7 @@ def host_exists(hostname_position: int = 1) -> Callable:
 
 class CephadmOrchestrator(orchestrator.Orchestrator, MgrModule):
     CLICommand = CephadmCLICommand
+
     _STORE_HOST_PREFIX = "host"
 
     instance = None
@@ -447,6 +449,20 @@ class CephadmOrchestrator(orchestrator.Orchestrator, MgrModule):
             type='int',
             default=16,
             desc='Maximum number of OSD daemons upgraded in parallel.'
+        ),
+        Option(
+            'max_parallel_daemon_upgrades',
+            type='int',
+            default=1,
+            desc='Maximum number of daemons upgraded at the same time within one '
+            'upgrade pass. The daemons selected for the pass are upgraded in batches '
+            'of this many, and the pass stops once an upgrade in a batch has failed. '
+            'This caps how many daemons are down at once, it does not change which '
+            'daemons a pass picks up (ok-to-stop, ok-to-upgrade and '
+            'max_parallel_osd_upgrades still decide that), and the serve loop is only '
+            're-entered between passes. The default of 1 upgrades one daemon after '
+            'another. Set to 0 to upgrade the whole pass at once, batched per host '
+            'and with all hosts handled concurrently.'
         ),
         Option(
             'pg_autoscale_during_upgrade',
@@ -729,6 +745,7 @@ class CephadmOrchestrator(orchestrator.Orchestrator, MgrModule):
             self.apply_spec_fails: List[Tuple[str, str]] = []
             self.max_osd_draining_count = 10
             self.max_parallel_osd_upgrades = 16
+            self.max_parallel_daemon_upgrades = 1
             self.upgrade_osd_flags = 'noout,noscrub,nodeep-scrub'
             self.device_enhanced_scan = False
             self.inventory_list_all = False
@@ -775,6 +792,8 @@ class CephadmOrchestrator(orchestrator.Orchestrator, MgrModule):
         self.ssh._reconfig_ssh()
 
         CephadmOrchestrator.instance = self
+
+        self.version_tracker = VersionTracker(self)
 
         self.upgrade = CephadmUpgrade(self)
 
@@ -1315,6 +1334,18 @@ class CephadmOrchestrator(orchestrator.Orchestrator, MgrModule):
                     return list(ifaces.values())[0][0]
                 logger.error(f'{spec_network} from {sspec.service_name()} spec does not overlap with {host_network} on {host}')
         return None
+
+    def get_bond_members(self, host: str, iface: str) -> Set[str]:
+        """Return the member devices of iface on host, empty if it is not a bond.
+
+        Read from the interface metadata already collected by 'cephadm
+        gather-facts', which reports a bond's member devices as its
+        lower_devs_list.
+        """
+        nic = self.cache.get_facts(host).get('interfaces', {}).get(iface, {})
+        if nic.get('nic_type') != 'bonding':
+            return set()
+        return set(nic.get('lower_devs_list') or [])
 
     @staticmethod
     def can_run() -> Tuple[bool, str]:
@@ -3486,7 +3517,7 @@ Then run the following:
     def remove_daemons(self, names):
         # type: (List[str]) -> List[str]
         args = []
-        for host, dm in self.cache.daemons.items():
+        for host, dm in list(self.cache.daemons.items()):
             for name in names:
                 if name in dm:
                     args.append((name, host))
@@ -5131,8 +5162,8 @@ Then run the following:
             'up_to_date': list(),
             'non_ceph_image_daemons': list()
         }
-        for host, dm in self.cache.daemons.items():
-            for name, dd in dm.items():
+        for host, dm in list(self.cache.daemons.items()):
+            for name, dd in list(dm.items()):
                 # check if the container digest for the digest we're checking upgrades for matches
                 # the container digests for the daemon if "use_repo_digest" setting is true
                 # or that the image name matches the daemon's image name if "use_repo_digest"
@@ -5651,3 +5682,20 @@ Then run the following:
     def trigger_connect_dashboard_rgw(self) -> None:
         self.need_connect_dashboard_rgw = True
         self.event.set()
+
+    @CephadmCLICommand.Read('cephadm get-cluster-version-history')
+    def do_get_cluster_version_history(self, show_config: Optional[bool] = False) -> HandleCommandResult:
+        '''
+        Shows all previous and current cluster versions ordered chronologically
+        '''
+        out = self.version_tracker.get_cluster_version_history(show_config)
+        return HandleCommandResult(stdout=out)
+
+    @CephadmCLICommand.Write('cephadm remove-cluster-version-history')
+    def do_remove_cluster_version_history(self, all: Optional[bool] = False, before: Optional[str] = None, after: Optional[str] = None) -> HandleCommandResult:
+        '''
+        Delete cluster versions stored in history
+        '''
+        err, msg = self.version_tracker.remove_cluster_version_history(all, before, after)
+        kwargs = {'stderr': msg} if err else {'stdout': msg}
+        return HandleCommandResult(retval=err, **kwargs)

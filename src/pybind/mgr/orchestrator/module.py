@@ -1738,7 +1738,7 @@ Usage:
     @OrchestratorCLICommand.Write('orch osd rebuild')
     def _osd_rebuild(self, hostname: str, osd_id: str, rebuild_osds_sharing_devices: bool = False) -> HandleCommandResult:
         """Rebuild OSD. OSD must have been created after this command was added"""
-        completion = self.osd_rebuild(hostname, osd_id)
+        completion = self.osd_rebuild(hostname, osd_id, rebuild_osds_sharing_devices)
         res = raise_if_exception(completion)
 
         return HandleCommandResult(stdout=res)
