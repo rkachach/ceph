@@ -948,6 +948,7 @@ class ServiceSpec(object):
         'osd',
         'prometheus',
         'promtail',
+        'pushgateway',
         'alloy',
         'rbd-mirror',
         'rgw',
@@ -989,6 +990,7 @@ class ServiceSpec(object):
         'alertmanager': {'user_cert_allowed': False, 'scope': 'host', 'requires_ca_cert': False},
         'ceph-exporter': {'user_cert_allowed': False, 'scope': 'host', 'requires_ca_cert': False},
         'node-exporter': {'user_cert_allowed': False, 'scope': 'host', 'requires_ca_cert': False},
+        'pushgateway': {'user_cert_allowed': False, 'scope': 'host', 'requires_ca_cert': False},
         'node-proxy': {'user_cert_allowed': False, 'scope': 'host', 'requires_ca_cert': False},
         # 'loki'        : {'user_cert_allowed': False, 'scope': 'host'},
         # 'promtail'    : {'user_cert_allowed': False, 'scope': 'host'},
@@ -1023,6 +1025,7 @@ class ServiceSpec(object):
             'loki': MonitoringSpec,
             'promtail': MonitoringSpec,
             'alloy': MonitoringSpec,
+            'pushgateway': MonitoringSpec,
             'snmp-gateway': SNMPGatewaySpec,
             'node-proxy': NodeProxySpec,
             SMBSpec.service_type: SMBSpec,
@@ -2208,6 +2211,7 @@ class NvmeofServiceSpec(ServiceSpec):
                  verify_nqns: Optional[bool] = True,
                  verify_keys: Optional[bool] = True,
                  verify_listener_ip: Optional[bool] = True,
+                 listener_network_masks: Optional[List[str]] = None,
                  allowed_consecutive_spdk_ping_failures: Optional[int] = 1,
                  spdk_ping_interval_in_seconds: Optional[float] = 2.0,
                  ping_spdk_under_lock: Optional[bool] = False,
@@ -2349,6 +2353,8 @@ class NvmeofServiceSpec(ServiceSpec):
         self.verify_keys = verify_keys
         #: ``verify_listener_ip`` enables verification of listener IP address
         self.verify_listener_ip = verify_listener_ip
+        #: ``listener_network_masks`` subnets for subsystems using use_conf_listener_network_masks
+        self.listener_network_masks = listener_network_masks
         #: ``abort_on_errors`` abort gateway in case of errors
         self.abort_on_errors = abort_on_errors
         #: ``abort_on_update_error`` abort gateway in case of an error during update
@@ -2694,6 +2700,12 @@ class NvmeofServiceSpec(ServiceSpec):
         verify_boolean(self.verify_nqns, "Verify NQNs")
         verify_boolean(self.verify_keys, "Verify Keys")
         verify_boolean(self.verify_listener_ip, "Verify listener IP address")
+        for subnet in (self.listener_network_masks or []):
+            try:
+                ip_network(subnet, strict=False)
+            except ValueError:
+                raise SpecValidationError(
+                    f'Invalid listener_network_masks: "{subnet}"')
         verify_boolean(self.log_files_enabled, "Log files enabled")
         verify_boolean(self.log_files_rotation_enabled, "Log files rotation enabled")
         verify_boolean(self.verbose_log_messages, "Verbose log messages")
@@ -3582,7 +3594,7 @@ class MonitoringSpec(ServiceSpec):
                  custom_configs: Optional[List[CustomConfig]] = None,
                  ):
         assert service_type in ['grafana', 'node-exporter', 'prometheus', 'alertmanager',
-                                'loki', 'alloy', 'promtail']
+                                'loki', 'alloy', 'promtail', 'pushgateway']
 
         super(MonitoringSpec, self).__init__(
             service_type, service_id,
@@ -3611,7 +3623,8 @@ class MonitoringSpec(ServiceSpec):
                     'grafana': 3000,
                     'loki': 3100,
                     'alloy': 9080,
-                    'promtail': 9080}[self.service_type]
+                    'promtail': 9080,
+                    'pushgateway': 9091}[self.service_type]
 
 
 yaml.add_representer(MonitoringSpec, ServiceSpec.yaml_representer)
