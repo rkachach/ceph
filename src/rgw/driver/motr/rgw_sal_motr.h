@@ -403,6 +403,7 @@ class MotrBucket : public StoreBucket {
       std::string& marker,
       const std::string& delim,
       const int& max_uploads,
+      const bool allow_unordered,
       std::vector<std::unique_ptr<MultipartUpload>>& uploads,
       std::map<std::string, bool> *common_prefixes,
       bool *is_truncated) override;
