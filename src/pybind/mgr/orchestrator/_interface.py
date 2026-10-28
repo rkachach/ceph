@@ -655,6 +655,7 @@ class Orchestrator(object):
             'loki': self.apply_loki,
             'promtail': self.apply_promtail,
             'alloy': self.apply_alloy,
+            'pushgateway': self.apply_pushgateway,
             'rbd-mirror': self.apply_rbd_mirror,
             'rgw': self.apply_rgw,
             'ingress': self.apply_ingress,
@@ -770,7 +771,7 @@ class Orchestrator(object):
         :param replace_block: marks the corresponding block device as being replaced.
         :param replace_db: marks the corresponding db device as being replaced.
         :param replace_wal: marks the corresponding wal device as being replaced.
-        :param force: Forces the OSD removal process without waiting for the data to be drained first.
+        :param force: Forces OSD removal without waiting for PG drain or osd safe-to-destroy.
         :param zap: Zap/Erase all devices associated with the OSDs (DESTROYS DATA)
         :param no_destroy: Do not destroy associated VGs/LVs with the OSD.
 
@@ -930,6 +931,10 @@ class Orchestrator(object):
 
     def apply_alloy(self, spec: ServiceSpec) -> OrchResult[str]:
         """Update existing a alloy daemon(s)"""
+        raise NotImplementedError()
+
+    def apply_pushgateway(self, spec: ServiceSpec) -> OrchResult[str]:
+        """Update existing a pushgateway daemon(s)"""
         raise NotImplementedError()
 
     def apply_crash(self, spec: ServiceSpec) -> OrchResult[str]:
@@ -1095,6 +1100,7 @@ def daemon_type_to_service(dtype: str) -> str:
         'loki': 'loki',
         'promtail': 'promtail',
         'alloy': 'alloy',
+        'pushgateway': 'pushgateway',
         'crash': 'crash',
         'crashcollector': 'crash',  # Specific Rook Daemon
         'container': 'container',
@@ -1127,6 +1133,7 @@ def service_to_daemon_types(stype: str) -> List[str]:
         'loki': ['loki'],
         'promtail': ['promtail'],
         'alloy': ['alloy'],
+        'pushgateway': ['pushgateway'],
         'node-exporter': ['node-exporter'],
         'ceph-exporter': ['ceph-exporter'],
         'crash': ['crash'],
