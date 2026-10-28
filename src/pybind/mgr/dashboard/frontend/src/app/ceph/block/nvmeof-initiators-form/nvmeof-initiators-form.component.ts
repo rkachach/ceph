@@ -74,8 +74,8 @@ export class NvmeofInitiatorsFormComponent implements OnInit {
 
   private getDisableAllowAllState(): boolean {
     const navState =
-      this.router.getCurrentNavigation()?.extras?.state ??
-      this.router.lastSuccessfulNavigation?.extras?.state ??
+      this.router.currentNavigation()?.extras?.state ??
+      this.router.lastSuccessfulNavigation()?.extras?.state ??
       history.state;
     return navState?.['disableAllowAll'] === true;
   }

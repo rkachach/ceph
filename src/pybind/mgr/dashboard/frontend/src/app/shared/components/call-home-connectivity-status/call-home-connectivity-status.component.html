@@ -1,4 +1,4 @@
-<ng-container *ngIf="status.connectivity; else connectionError">
+@if (status.connectivity) {
   <i
     [ngClass]="[icons.success]"
     class="text-success"
@@ -9,9 +9,7 @@
     i18n
     >Active</span
   >
-</ng-container>
-
-<ng-template #connectionError>
+} @else {
   <i
     [ngClass]="[icons.danger]"
     class="text-danger"
@@ -27,7 +25,7 @@
     i18n
     >Inactive</a
   >
-</ng-template>
+}
 
 <ng-template #connectionInfo>
   <cd-call-home-connection-info

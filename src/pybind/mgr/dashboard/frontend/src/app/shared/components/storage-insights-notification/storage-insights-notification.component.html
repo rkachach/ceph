@@ -1,4 +1,4 @@
-<ng-container *ngIf="environment.build === 'ibm' && displayNotification && callHomeEnabled">
+@if (environment.build === 'ibm' && displayNotification && callHomeEnabled) {
   <cd-alert-panel
     class="no-margin-bottom"
     [showTitle]="false"
@@ -19,4 +19,4 @@
       to Storage Insights.
     </div>
   </cd-alert-panel>
-</ng-container>
+}

@@ -289,19 +289,20 @@
           <div class="form-item cds-mt-3">
             <cds-text-label i18n
               >Connectivity
-              <span
-                class="d-block fs-6 fw-light text-muted"
-                [title]="
-                  status.last_checked * 1000 | date: 'yyyy-MM-ddTHH:mm:ss.SSSZ' : 'UTC' | cdDate
-                "
-                *ngIf="status.last_checked"
-                >Last refreshed:
-                {{
-                  status.last_checked * 1000
-                    | date: 'yyyy-MM-ddTHH:mm:ss.SSSZ' : 'UTC'
-                    | relativeDate
-                }}</span
-              >
+              @if (status.last_checked) {
+                <span
+                  class="d-block fs-6 fw-light text-muted"
+                  [title]="
+                    status.last_checked * 1000 | date: 'yyyy-MM-ddTHH:mm:ss.SSSZ' : 'UTC' | cdDate
+                  "
+                  >Last refreshed:
+                  {{
+                    status.last_checked * 1000
+                      | date: 'yyyy-MM-ddTHH:mm:ss.SSSZ' : 'UTC'
+                      | relativeDate
+                  }}</span
+                >
+              }
             </cds-text-label>
 
             <div class="cd-col-form-input mt-1">

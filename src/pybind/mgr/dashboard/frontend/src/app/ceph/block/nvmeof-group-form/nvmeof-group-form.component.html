@@ -45,30 +45,33 @@
               [readonly]="editing"
             />
           </cds-text-label>
-          <span
-            class="invalid-feedback"
-            *ngIf="groupForm.showError('groupName', formDir, 'required')"
-            i18n
-            >This field is required.</span
-          >
-          <span
-            class="invalid-feedback"
-            *ngIf="
-              groupForm.get('groupName')?.hasError('notUnique') &&
-              (groupForm.get('groupName')?.dirty || groupForm.get('groupName')?.touched)
-            "
-            i18n
-            >Group name must be unique.</span
-          >
-          <span
-            class="invalid-feedback"
-            *ngIf="
-              groupForm.get('groupName')?.hasError('invalidChars') &&
-              (groupForm.get('groupName')?.dirty || groupForm.get('groupName')?.touched)
-            "
-            i18n
-            >Special characters are not allowed.</span
-          >
+          @if (groupForm.showError('groupName', formDir, 'required')) {
+            <span
+              class="invalid-feedback"
+              i18n
+              >This field is required.</span
+            >
+          }
+          @if (
+            groupForm.get('groupName')?.hasError('notUnique') &&
+            (groupForm.get('groupName')?.dirty || groupForm.get('groupName')?.touched)
+          ) {
+            <span
+              class="invalid-feedback"
+              i18n
+              >Group name must be unique.</span
+            >
+          }
+          @if (
+            groupForm.get('groupName')?.hasError('invalidChars') &&
+            (groupForm.get('groupName')?.dirty || groupForm.get('groupName')?.touched)
+          ) {
+            <span
+              class="invalid-feedback"
+              i18n
+              >Special characters are not allowed.</span
+            >
+          }
         </div>
       </div>
 

@@ -3,58 +3,54 @@
   [flip]="true"
   description=""
 >
-  <li
-    class="cds--overflow-menu-options__option mb-2"
-    *ngIf="userPermission.create || userPermission.update || userPermission.delete"
-  >
-    <button
-      routerLink="/user-management"
-      class="cds--overflow-menu-options__btn"
-      type="button"
-      i18n
-    >
-      User management
-    </button>
-  </li>
-  <li
-    class="cds--overflow-menu-options__option mb-2"
-    *ngIf="configOptPermission.read"
-  >
-    <button
-      routerLink="/telemetry"
-      class="cds--overflow-menu-options__btn"
-      type="button"
-      i18n
-    >
-      Telemetry configuration
-    </button>
-  </li>
-  <li
-    class="cds--overflow-menu-options__option mb-2"
-    *ngIf="userPermission.read && environment.build === 'ibm'"
-  >
-    <button
-      class="cds--overflow-menu-options__btn"
-      type="button"
-      (click)="openCallHomeModal()"
-      i18n
-    >
-      IBM Call Home
-    </button>
-  </li>
-  <li
-    class="cds--overflow-menu-options__option mb-2"
-    *ngIf="userPermission.read && environment.build === 'ibm'"
-  >
-    <button
-      class="cds--overflow-menu-options__btn"
-      type="button"
-      (click)="openSIModal()"
-      i18n
-    >
-      IBM Storage Insights
-    </button>
-  </li>
+  @if (userPermission.create || userPermission.update || userPermission.delete) {
+    <li class="cds--overflow-menu-options__option mb-2">
+      <button
+        routerLink="/user-management"
+        class="cds--overflow-menu-options__btn"
+        type="button"
+        i18n
+      >
+        User management
+      </button>
+    </li>
+  }
+  @if (configOptPermission.read) {
+    <li class="cds--overflow-menu-options__option mb-2">
+      <button
+        routerLink="/telemetry"
+        class="cds--overflow-menu-options__btn"
+        type="button"
+        i18n
+      >
+        Telemetry configuration
+      </button>
+    </li>
+  }
+  @if (userPermission.read && environment.build === 'ibm') {
+    <li class="cds--overflow-menu-options__option mb-2">
+      <button
+        class="cds--overflow-menu-options__btn"
+        type="button"
+        (click)="openCallHomeModal()"
+        i18n
+      >
+        IBM Call Home
+      </button>
+    </li>
+  }
+  @if (userPermission.read && environment.build === 'ibm') {
+    <li class="cds--overflow-menu-options__option mb-2">
+      <button
+        class="cds--overflow-menu-options__btn"
+        type="button"
+        (click)="openSIModal()"
+        i18n
+      >
+        IBM Storage Insights
+      </button>
+    </li>
+  }
 </cds-overflow-menu>
 
 <ng-template #customTrigger>

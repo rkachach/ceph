@@ -23,14 +23,15 @@
       [formGroup]="modalForm"
       novalidate
     >
-      <cd-alert-panel
-        type="error"
-        spacingClass="mb-3"
-        *ngIf="!callHomeEnabled"
-        i18n
-        >You need to configure the IBM Call Home first in order to Opt in to IBM Storage
-        Insights</cd-alert-panel
-      >
+      @if (!callHomeEnabled) {
+        <cd-alert-panel
+          type="error"
+          spacingClass="mb-3"
+          i18n
+          >You need to configure the IBM Call Home first in order to Opt in to IBM Storage
+          Insights</cd-alert-panel
+        >
+      }
 
       <div class="form-item">
         <cds-text-label
@@ -47,12 +48,13 @@
           />
         </cds-text-label>
         <ng-template #invalidIBMIdError>
-          <span
-            class="invalid-feedback"
-            *ngIf="modalForm.showError('ibmId', formDir, 'required')"
-            i18n
-            >This field is required.</span
-          >
+          @if (modalForm.showError('ibmId', formDir, 'required')) {
+            <span
+              class="invalid-feedback"
+              i18n
+              >This field is required.</span
+            >
+          }
         </ng-template>
       </div>
 
@@ -69,12 +71,13 @@
           />
         </cds-text-label>
         <ng-template #invalidCompanyNameError>
-          <span
-            class="invalid-feedback"
-            *ngIf="modalForm.showError('companyName', formDir, 'required')"
-            i18n
-            >This field is required.</span
-          >
+          @if (modalForm.showError('companyName', formDir, 'required')) {
+            <span
+              class="invalid-feedback"
+              i18n
+              >This field is required.</span
+            >
+          }
         </ng-template>
       </div>
 
@@ -89,12 +92,13 @@
           />
         </cds-text-label>
         <ng-template #invalidFirstNameError>
-          <span
-            class="invalid-feedback"
-            *ngIf="modalForm.showError('firstName', formDir, 'required')"
-            i18n
-            >This field is required.</span
-          >
+          @if (modalForm.showError('firstName', formDir, 'required')) {
+            <span
+              class="invalid-feedback"
+              i18n
+              >This field is required.</span
+            >
+          }
         </ng-template>
       </div>
 
@@ -109,12 +113,13 @@
           />
         </cds-text-label>
         <ng-template #invalidLastNameError>
-          <span
-            class="invalid-feedback"
-            *ngIf="modalForm.showError('lastName', formDir, 'required')"
-            i18n
-            >This field is required.</span
-          >
+          @if (modalForm.showError('lastName', formDir, 'required')) {
+            <span
+              class="invalid-feedback"
+              i18n
+              >This field is required.</span
+            >
+          }
         </ng-template>
       </div>
 
@@ -129,28 +134,28 @@
           />
         </cds-text-label>
         <ng-template #invalidEmailError>
-          <span
-            class="invalid-feedback"
-            *ngIf="modalForm.showError('email', formDir, 'required')"
-            i18n
-            >This field is required.</span
-          >
+          @if (modalForm.showError('email', formDir, 'required')) {
+            <span
+              class="invalid-feedback"
+              i18n
+              >This field is required.</span
+            >
+          }
         </ng-template>
       </div>
 
-      <div
-        class="form-item"
-        *ngIf="isConfigured"
-      >
-        <cds-text-label i18n>Current Tenant ID </cds-text-label>
-        <input
-          type="text"
-          class="form-control"
-          id="ownerTenantId"
-          name="ownerTenantId"
-          formControlName="ownerTenantId"
-        />
-      </div>
+      @if (isConfigured) {
+        <div class="form-item">
+          <cds-text-label i18n>Current Tenant ID </cds-text-label>
+          <input
+            type="text"
+            class="form-control"
+            id="ownerTenantId"
+            name="ownerTenantId"
+            formControlName="ownerTenantId"
+          />
+        </div>
+      }
 
       <legend i18n>Tenants</legend>
       <div class="form-item">
@@ -164,19 +169,19 @@
               (ngModelChange)="onSelectChange()"
               [ngModelOptions]="{ standalone: true }"
             >
-              <option
-                disabled
-                [value]="null"
-                *ngIf="tenantsList?.length === 0"
-              >
-                -- Please fetch the Tenants to populate this --
-              </option>
-              <option
-                *ngFor="let tenant of tenantsList"
-                [ngValue]="tenant"
-              >
-                {{ tenant['company-name'] }}
-              </option>
+              @if (tenantsList?.length === 0) {
+                <option
+                  disabled
+                  [value]="null"
+                >
+                  -- Please fetch the Tenants to populate this --
+                </option>
+              }
+              @for (tenant of tenantsList; track tenant) {
+                <option [ngValue]="tenant">
+                  {{ tenant['company-name'] }}
+                </option>
+              }
             </cds-select>
             <button
               type="button"

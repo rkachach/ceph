@@ -18,7 +18,7 @@
       #formDir="ngForm"
       novalidate
     >
-      <ng-container *ngIf="!['ibm', 'redhat'].includes(environment.build); else defaultAlert">
+      @if (!['ibm', 'redhat'].includes(environment.build)) {
         <cd-alert-panel
           type="info"
           spacingClass="mb-3"
@@ -31,9 +31,7 @@
           zonegroup, and zone, and provide a realm token. This token can be used later to manually
           import into a desired cluster to establish replication between the clusters.
         </cd-alert-panel>
-      </ng-container>
-
-      <ng-template #defaultAlert>
+      } @else {
         <cd-alert-panel
           type="info"
           spacingClass="mb-3"
@@ -44,7 +42,7 @@
           realm token. This token can be used later to manually import into a desired cluster to
           establish replication between the clusters.
         </cd-alert-panel>
-      </ng-template>
+      }
 
       <!-- Config type radio -->
       @if (showConfigType && isMultiClusterConfigured) {
