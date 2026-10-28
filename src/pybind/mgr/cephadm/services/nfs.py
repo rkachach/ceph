@@ -319,6 +319,9 @@ class NFSService(CephService):
         # choose_next_action() ignores False/None in the symmetric diff, so
         # False <-> None transitions do not trigger reconfig or redeploy.
 
+        # Metrics related
+        if nfs_spec.enable_nfs_metrics:
+            deps.append(f'enable_nfs_metrics: {nfs_spec.enable_nfs_metrics}')
         # RDMA related
         if nfs_spec.enable_rdma:
             deps.append(f'enable_rdma: {nfs_spec.enable_rdma}')
@@ -470,7 +473,11 @@ class NFSService(CephService):
         self.run_grace_tool(spec, 'add', nodeid)
 
         port = daemon_spec.ports[0] if daemon_spec.ports else 2049
-        monitoring_ip, monitoring_port = self.get_monitoring_details(daemon_spec.service_name, host, daemon_spec)
+        monitoring_ip: Optional[str] = None
+        monitoring_port: Optional[int] = None
+        if spec.enable_nfs_metrics:
+            monitoring_ip, monitoring_port = self.get_monitoring_details(
+                daemon_spec.service_name, host, daemon_spec)
 
         # create the RGW keyring
         rgw_user = f'{daemon_type}.{daemon_id}-rgw'
@@ -496,7 +503,7 @@ class NFSService(CephService):
         if nfs_spec.enable_rdma:
             self._validate_rdma_support(host, bind_addr)
 
-        if monitoring_ip:
+        if spec.enable_nfs_metrics and monitoring_ip:
             daemon_spec.port_ips.update({str(monitoring_port): monitoring_ip})
 
         ceph_nodes = []
@@ -559,6 +566,7 @@ class NFSService(CephService):
                 "tls_debug": spec.tls_debug,
                 "ceph_nodes": ceph_nodes,
                 "protocols": "3, 4" if spec.enable_nfsv3 else "4",
+                "enable_nfs_metrics": spec.enable_nfs_metrics,
                 "use_old_nodeid": False if nodeid.isdigit() else True,
                 "enable_virtual_server": str(spec.enable_virtual_server).lower(),
                 "kmip_addrs": spec.kmip_host_list if add_kmip_block else None,
@@ -574,6 +582,7 @@ class NFSService(CephService):
                     if spec.client_object_cache_max_dirty is not None else None
                 ),
                 "mem_stats_disable": spec.mem_stats_disable,
+                "ceph_nodeid": daemon_id
             }
             if spec.enable_haproxy_protocol:
                 context["haproxy_hosts"] = self._haproxy_hosts()

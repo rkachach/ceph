@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch, ANY, MagicMock
 
 from cephadm.serve import CephadmServe
 from cephadm.services.service_registry import service_registry
-from cephadm.services.cephadmservice import CephadmDaemonDeploySpec
+from cephadm.services.cephadmservice import CephadmDaemonDeploySpec, _get_dashboard_server_addr
 from cephadm.services.monitoring import AlertmanagerService, PrometheusService
 from cephadm.services.smb import SMBSpec
 from cephadm.module import CephadmOrchestrator
@@ -652,6 +652,9 @@ class TestMonitoring:
                     'if0': ['1.2.3.1']
                 },
             })
+            cephadm_module.mock_store_set('_ceph_get', 'osd_map', {
+                'pools': [{'pool': 1, 'pool_name': pool, 'type': 1}]
+            })
             with with_service(cephadm_module, MonitoringSpec('node-exporter')) as _, \
                     with_service(cephadm_module, CephExporterSpec('ceph-exporter')) as _, \
                     with_service(cephadm_module, s) as _, \
@@ -815,6 +818,9 @@ class TestMonitoring:
                 '1.2.3.0/24': {
                     'if0': ['1.2.3.1']
                 },
+            })
+            cephadm_module.mock_store_set('_ceph_get', 'osd_map', {
+                'pools': [{'pool': 1, 'pool_name': pool, 'type': 1}]
             })
             with with_service(cephadm_module, MonitoringSpec('node-exporter')) as _, \
                     with_service(cephadm_module, smb_spec) as _, \
@@ -1946,3 +1952,19 @@ spec:
                 assert config_blobs['files']['pushgateway.crt'] == ceph_generated_cert
                 assert config_blobs['files']['pushgateway.key'] == ceph_generated_key
                 assert config_blobs['web_config'] == '/etc/pushgateway/web.yml'
+
+    @pytest.mark.parametrize(
+        "server_addr,expected",
+        [
+            ('192.168.200.100', '192.168.200.100'),
+            ('::', 'host1.example.com'),
+            ('0.0.0.0', 'host1.example.com'),
+            (None, 'host1.example.com'),
+            ('', 'host1.example.com'),
+        ],
+    )
+    def test_get_dashboard_server_addr(self, server_addr, expected):
+        svc = Mock()
+        svc.mgr._ceph_get_module_option.return_value = server_addr
+        svc.mgr.get_fqdn.return_value = 'host1.example.com'
+        assert _get_dashboard_server_addr(svc, 'mgr.host1.abcdef', 'host1') == expected

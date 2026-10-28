@@ -341,6 +341,7 @@ def preview_table_services(data: List) -> str:
     table.align = 'l'
     table.left_padding_width = 0
     table.right_padding_width = 2
+    table.max_width = 30
     for item in data:
         if item.get('warning'):
             continue
@@ -1915,7 +1916,15 @@ Usage:
             raise OrchestratorError('The mon and mgr services cannot be removed')
         completion = self.remove_service(service_name, force=force)
         raise_if_exception(completion)
-        return HandleCommandResult(stdout=completion.result_str())
+        result = completion.result_str()
+        if service_name.startswith('nfs.'):
+            cluster_id = service_name[len('nfs.'):]
+            result += (
+                f"\n\nWARNING: 'ceph orch rm {service_name}' only removes the NFS service daemon.\n"
+                f"Associated resources (RADOS config objects, exports, ingress service) will NOT be cleaned up.\n"
+                f"Use 'ceph nfs cluster rm {cluster_id}' for full resource cleanup."
+            )
+        return HandleCommandResult(stdout=result)
 
     @OrchestratorCLICommand.Write('orch apply')
     def apply_misc(self,
