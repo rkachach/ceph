@@ -41,6 +41,8 @@ NFS_CORE_PARAM {
 {% if tsm_port %}
         Tsm_Port = {{ tsm_port }};
 {% endif %}
+{% if mem_stats_disable %}
+        Mem_Stats_Disable = true;
 {% endif %}
 }
 
