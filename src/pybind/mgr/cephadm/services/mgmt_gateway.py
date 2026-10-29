@@ -90,11 +90,8 @@ class MgmtGatewayService(CephadmService):
         parent_deps = super().get_dependencies(mgr, spec, daemon_type)
         # paver_endpoint is part of the rendered nginx config — track it as a
         # dependency so cephadm triggers a reconfig when the value changes.
-        paver_deps = (
-            [f'paver_endpoint: {spec.paver_endpoint}']
-            if spec is not None and getattr(spec, 'paver_endpoint', None)
-            else []
-        )
+        paver_endpoint = getattr(spec, 'paver_endpoint', None) if spec is not None else None
+        paver_deps = [f'paver_endpoint: {paver_endpoint}'] if paver_endpoint else []
         return sorted(deps + parent_deps + paver_deps)
 
     def generate_config(self, daemon_spec: CephadmDaemonDeploySpec) -> Tuple[Dict[str, Any], List[str]]:
