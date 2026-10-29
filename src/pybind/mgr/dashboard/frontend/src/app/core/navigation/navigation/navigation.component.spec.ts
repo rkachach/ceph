@@ -24,6 +24,7 @@ import { AdministrationComponent } from '../administration/administration.compon
 import { IdentityComponent } from '../identity/identity.component';
 import { NgbModule } from '@ng-bootstrap/ng-bootstrap';
 import { DashboardHelpComponent } from '../dashboard-help/dashboard-help.component';
+import { PaverModule } from '../../paver/paver.module';
 import { DialogModule, GridModule, ThemeModule, UIShellModule } from 'carbon-components-angular';
 
 function everythingPermittedExcept(disabledPermissions: string[] = []): any {
@@ -69,6 +70,7 @@ describe('NavigationComponent', () => {
     imports: [
       HttpClientTestingModule,
       SharedModule,
+      PaverModule,
       RouterTestingModule,
       SimplebarAngularModule,
       NgbModule,
