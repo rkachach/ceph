@@ -246,6 +246,7 @@ class Module(orchestrator.OrchestratorClientMixin, MgrModule):
                                 bind_addrs: Optional[str] = None,
                                 monitoring_addrs: Optional[str] = None,
                                 monitoring_port: Optional[int] = None,
+                                clients_per_pool: Optional[int] = None,
                                 inbuf: Optional[str] = None
                                 ) -> None:
         """Create an NFS Cluster"""
@@ -307,7 +308,8 @@ class Module(orchestrator.OrchestratorClientMixin, MgrModule):
                                            rdma_port=rdma_port,
                                            enable_virtual_server=enable_virtual_server,
                                            kmip_cert=kmip_cert, kmip_key=kmip_key,
-                                           kmip_ca_cert=kmip_ca_cert, kmip_host_list=kmip_host_list)
+                                           kmip_ca_cert=kmip_ca_cert, kmip_host_list=kmip_host_list,
+                                           clients_per_pool=clients_per_pool)
 
     @NFSCLICommand('nfs cluster rm', perm='rw')
     @object_format.EmptyResponder()
@@ -397,6 +399,21 @@ class Module(orchestrator.OrchestratorClientMixin, MgrModule):
 
     def disable_export_qos_ops(self, cluster_id: str, pseudo_path: str) -> None:
         return self.export_mgr.disable_export_qos_ops(cluster_id, pseudo_path)
+
+    # This method is called by the cephadm module (../cephadm/services/nfs.py)
+    # when an NFS service spec enables or raises clients_per_pool, just before
+    # the daemons are reconfigured for it. Do not change the interface without
+    # updating the cephadm code.
+    def reconcile_client_pool(self, cluster_id: str, clients_per_pool: int) -> List[str]:
+        """Top up the CephFS client pool of a cluster to clients_per_pool users.
+
+        Lets ``clients_per_pool`` be enabled or raised on an NFS cluster that
+        already has exports, without recreating them.
+        """
+        return self.export_mgr.reconcile_client_pool(cluster_id, clients_per_pool)
+
+    def fetch_nfs_cluster_obj(self) -> NFSCluster:
+        return self.nfs
 
     @CLICommand('nfs export qos enable bandwidth_control', perm='rw')
     @object_format.EmptyResponder()
