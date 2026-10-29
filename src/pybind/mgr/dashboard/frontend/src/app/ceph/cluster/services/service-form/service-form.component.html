@@ -435,10 +435,10 @@
             [invalid]="
               serviceForm.controls.browserPort.invalid && serviceForm.controls.browserPort.dirty
             "
-            [invalidText]="invalidPortError"
+            [invalidText]="invalidBrowserPortError"
           >
           </cds-number>
-          <ng-template #invalidPortError>
+          <ng-template #invalidBrowserPortError>
             @if (serviceForm.showError('browserPort', frm, 'min')) {
               <span
                 class="invalid-feedback"
@@ -482,12 +482,12 @@
                   helperText:
                     'Uploaded files will populate the certificate details automatically. Or paste the PEM content directly in the text area.',
                   description: 'Upload a .crt file, or paste the certificate PEM content directly.',
-                  invalidTemplate: invalidSslCertError,
+                  invalidTemplate: invalidObSslCertError,
                   isRequired: false
                 }
               "
             ></ng-container>
-            <ng-template #invalidSslCertError>
+            <ng-template #invalidObSslCertError>
               @if (serviceForm.showError('obSslCert', frm, 'required')) {
                 <span
                   class="invalid-feedback"
@@ -2010,44 +2010,19 @@
               helperText="QAT compression is optional. Choose Hardware or Software to enable compression, or select None to disable it."
               i18n-helperText
             >
-              <option
-                *ngFor="let option of qatCompressionOptions"
-                [value]="option.value"
-                i18n
-              >
-                {{ option.label }}
-              </option>
+              @for (option of qatCompressionOptions; track option) {
+                <option
+                  [value]="option.value"
+                  i18n
+                >
+                  {{ option.label }}
+                </option>
+              }
             </cds-select>
           </div>
         }
       }
 
-      <!-- RGW QAT Compression -->
-      @if (
-        !serviceForm.controls.unmanaged.value && serviceForm.controls.service_type.value === 'rgw'
-      ) {
-        <div
-          class="form-item"
-          formGroupName="qat"
-        >
-          <cds-select
-            formControlName="compression"
-            name="compression"
-            label="QAT compression mode"
-            id="compression"
-            helperText="QAT compression is optional. Choose Hardware or Software to enable compression, or select None to disable it."
-            i18n-helperText
-          >
-            <option
-              *ngFor="let option of qatCompressionOptions"
-              [value]="option.value"
-              i18n
-            >
-              {{ option.label }}
-            </option>
-          </cds-select>
-        </div>
-      }
       <!-- Grafana -->
       @if (serviceForm.controls.service_type.value === 'grafana') {
         <div class="form-item">

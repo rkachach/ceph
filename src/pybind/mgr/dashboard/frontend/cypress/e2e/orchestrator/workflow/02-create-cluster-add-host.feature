@@ -8,10 +8,14 @@ Feature: Cluster expansion host addition
     And I am on the "onboarding" page
     And I click on "Add Storage" button
 
-    Background: Cluster expansion wizard
-        Given I am logged in
-        And I am on the "welcome" page
-        And I click on "Add Storage" button
+  Scenario Outline: Add hosts
+    Given I am on the "Add Hosts" section
+    When I click on "Add" button
+    And enter "hostname" "<hostname>" in the carbon modal
+    And "add" option "<labels>"
+    And I click on "Add Host" button
+    And I should see a row with "<hostname>"
+    And I should see row "<hostname>" have "<labels>"
 
     Examples:
       | hostname     | labels   |

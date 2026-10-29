@@ -2,9 +2,9 @@
   <!-- ************************ -->
   <!-- NOTIFICATION PANEL     -->
   <!-- ************************ -->
-   @if (notificationService.panelState$ | async; as isNotifPanelOpen) {
-  <cd-notification-panel></cd-notification-panel>
-   }
+  @if (notificationService.panelState$ | async; as isNotifPanelOpen) {
+    <cd-notification-panel></cd-notification-panel>
+  }
   <cd-paver-panel></cd-paver-panel>
   <!-- ************************ -->
   <!-- HEADER                   -->
