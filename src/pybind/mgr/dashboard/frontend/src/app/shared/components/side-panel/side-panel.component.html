@@ -1,6 +1,11 @@
-<div class="overlay"
-     (click)="close()"
-     *ngIf="expanded && overlay"></div>
+@if (expanded && overlay) {
+  <div
+    class="overlay"
+    (click)="close()"
+    tabindex="0"
+    (keydown.enter)="close()"
+  ></div>
+}
 
 <cds-panel
   [expanded]="expanded"

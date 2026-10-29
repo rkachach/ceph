@@ -29,10 +29,10 @@ describe('PaverMfeService', () => {
 
   beforeEach(() => {
     handle = { unmount: jest.fn(), updateProps: jest.fn() };
-    loader = (TestBed.inject(MfeLoaderService) as unknown) as { mount: jest.Mock };
+    loader = TestBed.inject(MfeLoaderService) as unknown as { mount: jest.Mock };
     loader.mount.mockReset();
     loader.mount.mockResolvedValue(handle);
-    settings = (TestBed.inject(SettingsService) as unknown) as { getValues: jest.Mock };
+    settings = TestBed.inject(SettingsService) as unknown as { getValues: jest.Mock };
     settings.getValues.mockReset();
     settings.getValues.mockReturnValue(of({ PAVER_MANIFEST_VERSION: PAVER_MANIFEST_VERSION }));
     service = TestBed.inject(PaverMfeService);

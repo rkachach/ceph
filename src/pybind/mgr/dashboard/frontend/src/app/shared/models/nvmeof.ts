@@ -110,8 +110,7 @@ export interface ListenerItem {
 }
 
 export type NvmeofInitiatorsResponse =
-  | NvmeofSubsystemInitiator[]
-  | { hosts?: NvmeofSubsystemInitiator[] };
+  NvmeofSubsystemInitiator[] | { hosts?: NvmeofSubsystemInitiator[] };
 
 export function normalizeInitiators(
   initiators: NvmeofInitiatorsResponse
@@ -188,8 +187,7 @@ export enum RbdImageCreation {
 }
 
 export type NvmeofNamespaceListResponse =
-  | NvmeofSubsystemNamespace[]
-  | { namespaces: NvmeofSubsystemNamespace[] };
+  NvmeofSubsystemNamespace[] | { namespaces: NvmeofSubsystemNamespace[] };
 
 export type NvmeofInitiatorCandidate = {
   content: string;

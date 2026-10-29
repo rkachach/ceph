@@ -26,7 +26,7 @@ export class DocService {
   urlGenerator(section: string, releaseVersion: string = null): string {
     // Sanitization for z release
     const docVersion = releaseVersion?.split('z')?.[0];
-    let sections: { [key: string]: string } = {};
+    let sections: { [key: string]: string };
 
     if (environment.build === 'ibm') {
       // 9.0 introduced newer build (9.9.0.0) and doc format (9.9.0)

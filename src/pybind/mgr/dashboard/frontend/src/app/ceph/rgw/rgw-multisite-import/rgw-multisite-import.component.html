@@ -134,8 +134,8 @@
         >
           <span i18n>Unmanaged</span>
           <cd-help-text i18n>
-            If set to true, the orchestrator will not start nor stop any daemon associated with
-            this service. Placement and all other properties will be ignored.
+            If set to true, the orchestrator will not start nor stop any daemon associated with this
+            service. Placement and all other properties will be ignored.
           </cd-help-text>
         </cds-checkbox>
       </div>
@@ -271,7 +271,7 @@
       }
 
       <!-- RGW -->
-      <ng-container *ngIf="!importTokenForm.controls.unmanaged.value">
+      @if (!importTokenForm.controls.unmanaged.value) {
         <!-- rgw_frontend_port -->
         <div
           class="form-item"
@@ -299,7 +299,7 @@
             </ng-template>
           </div>
         </div>
-      </ng-container>
+      }
     </form>
   </div>
   <cd-form-button-panel
@@ -314,9 +314,9 @@
     let-control="control"
   >
     @if (control?.errors) {
-    @for (err of control.errors | keyvalue; track err.key) {
-    <span class="invalid-feedback">{{ INVALID_TEXTS[err.key] }}</span>
-    }
+      @for (err of control.errors | keyvalue; track err.key) {
+        <span class="invalid-feedback">{{ INVALID_TEXTS[err.key] }}</span>
+      }
     }
   </ng-template>
 </cds-modal>

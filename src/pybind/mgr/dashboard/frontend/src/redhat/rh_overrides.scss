@@ -2,10 +2,10 @@
 @use '@carbon/layout' as layout;
 
 /* stylelint-disable */
-$pf-global--font-path: '~@patternfly/patternfly/assets/fonts';
-$fa-font-path: '~@patternfly/patternfly/assets/fonts/webfonts';
-$pf-global--fonticon-path: '~@patternfly/patternfly/assets/pficon';
-$pf-global--image-path: '~@patternfly/patternfly/assets/images';
+$pf-global--font-path: '@patternfly/patternfly/assets/fonts';
+$fa-font-path: '@patternfly/patternfly/assets/fonts/webfonts';
+$pf-global--fonticon-path: '@patternfly/patternfly/assets/pficon';
+$pf-global--image-path: '@patternfly/patternfly/assets/images';
 /* stylelint-enable */
 
 @import '@patternfly/patternfly/patternfly';

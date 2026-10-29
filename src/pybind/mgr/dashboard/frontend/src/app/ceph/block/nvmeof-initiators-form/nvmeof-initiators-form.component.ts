@@ -74,8 +74,8 @@ export class NvmeofInitiatorsFormComponent implements OnInit {
 
   private getDisableAllowAllState(): boolean {
     const navState =
-      this.router.getCurrentNavigation()?.extras?.state ??
-      this.router.lastSuccessfulNavigation?.extras?.state ??
+      this.router.currentNavigation()?.extras?.state ??
+      this.router.lastSuccessfulNavigation()?.extras?.state ??
       history.state;
     return navState?.['disableAllowAll'] === true;
   }
@@ -140,8 +140,8 @@ export class NvmeofInitiatorsFormComponent implements OnInit {
         this.tearsheet?.getStepIndexByLabel(STEP_LABELS.HOSTS) ?? 0,
         0
       );
-      const hostStepForm = this.tearsheet?.stepContents?.toArray()?.[hostStepIndex]?.stepComponent
-        ?.formGroup;
+      const hostStepForm =
+        this.tearsheet?.stepContents?.toArray()?.[hostStepIndex]?.stepComponent?.formGroup;
 
       hostStepForm?.markAllAsTouched();
       hostStepForm?.get('hostname')?.markAsTouched();

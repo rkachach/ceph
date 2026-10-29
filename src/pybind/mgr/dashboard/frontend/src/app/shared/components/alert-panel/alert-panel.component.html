@@ -1,7 +1,9 @@
-<cds-actionable-notification class="mb-1 content-theme"
-                             [ngClass]="spacingClass"
-                             [notificationObj]="notificationContent"
-                             (close)="onClose()"></cds-actionable-notification>
+<cds-actionable-notification
+  class="mb-1 content-theme"
+  [ngClass]="spacingClass"
+  [notificationObj]="notificationContent"
+  (close)="onClose()"
+></cds-actionable-notification>
 
 <ng-template #content>
   @if (showTitle && alertTitle) {
@@ -11,12 +13,17 @@
 </ng-template>
 
 <ng-template #actionTpl>
-  <button cdsActionableButton
-          cdsButton="ghost"
-          size="md"
-          [title]="actionName"
-          (click)="onAction()"
-          *ngIf="actionName"
-          i18n>{{ actionName }}
-  </button>
+  @if (actionName) {
+    <button
+      cdsActionableButton
+      cdsButton="ghost"
+      size="md"
+      [title]="actionName"
+      (click)="onAction()"
+      type="button"
+      i18n
+    >
+      {{ actionName }}
+    </button>
+  }
 </ng-template>

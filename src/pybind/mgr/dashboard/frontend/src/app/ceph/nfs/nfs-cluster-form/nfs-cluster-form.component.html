@@ -13,8 +13,12 @@
         i18n="form title"
         class="form-header"
       >
-        <span *ngIf="isEdit"> Set Cluster Quality of Service </span>
-        <span *ngIf="!isEdit"> {{ action | titlecase }} {{ resource | upperFirst }} </span>
+        @if (isEdit) {
+          <span> Set Cluster Quality of Service </span>
+        }
+        @if (!isEdit) {
+          <span> {{ action | titlecase }} {{ resource | upperFirst }} </span>
+        }
       </div>
 
       <div class="form-group row">

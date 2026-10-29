@@ -1,13 +1,17 @@
-<div class="cds--btn cds--btn--icon-only cds--header__action"
-     [class.paver-btn--active]="paverMfeService.panelOpen$ | async"
-     title="Launch AI"
-     i18n-title
-     tabindex="0"
-     role="button"
-     aria-label="Toggle AI assistant"
-     i18n-aria-label
-     (click)="toggle()"
-     (keydown.enter)="toggle()">
-  <svg cdsIcon="ai-launch"
-       size="20"></svg>
+<div
+  class="cds--btn cds--btn--icon-only cds--header__action"
+  [class.paver-btn--active]="paverMfeService.panelOpen$ | async"
+  title="Launch AI"
+  i18n-title
+  tabindex="0"
+  role="button"
+  aria-label="Toggle AI assistant"
+  i18n-aria-label
+  (click)="toggle()"
+  (keydown.enter)="toggle()"
+>
+  <svg
+    cdsIcon="ai-launch"
+    size="20"
+  ></svg>
 </div>
