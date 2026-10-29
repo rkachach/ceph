@@ -997,13 +997,9 @@ class PushgatewayService(CephadmService):
         deps += mgr.cache.get_daemons_by_types(['mgmt-gateway'])
         return sorted(deps)
 
-    def generate_config(
-            self,
-            deploy_ctx: DaemonDeployContext,
-    ) -> Tuple[Dict[str, Any], List[str]]:
-        daemon_spec = deploy_ctx.daemon_spec
-        spec = deploy_ctx.service_spec
+    def generate_config(self, daemon_spec: CephadmDaemonDeploySpec) -> Tuple[Dict[str, Any], List[str]]:
         assert self.TYPE == daemon_spec.daemon_type
+        spec = self.mgr.spec_store[daemon_spec.service_name].spec
         security_enabled, mgmt_gw_enabled, _ = self.mgr._get_security_config()
         if security_enabled:
             # security is on, so generate TLS certs and web config.
