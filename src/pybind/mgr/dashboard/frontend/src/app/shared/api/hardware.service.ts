@@ -23,15 +23,14 @@ export class HardwareService {
    * Returns false when user lacks configOpt.read permission
    * or when cephadm is not available.
    */
-  readonly isHardwareMonitoringEnabled$: Observable<
-    boolean
-  > = this.authStorageService.getPermissions().configOpt?.read
-    ? this.mgrModuleService.getConfig('cephadm').pipe(
-        map((resp: any) => !!resp?.hw_monitoring),
-        catchError(() => of(false)),
-        shareReplay({ bufferSize: 1, refCount: false })
-      )
-    : of(false);
+  readonly isHardwareMonitoringEnabled$: Observable<boolean> =
+    this.authStorageService.getPermissions().configOpt?.read
+      ? this.mgrModuleService.getConfig('cephadm').pipe(
+          map((resp: any) => !!resp?.hw_monitoring),
+          catchError(() => of(false)),
+          shareReplay({ bufferSize: 1, refCount: false })
+        )
+      : of(false);
 
   getSummary(category: string[] = []): Observable<HardwareSummary> {
     return this.http.get<HardwareSummary>(`${this.baseURL}/summary`, {
