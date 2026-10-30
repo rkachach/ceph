@@ -135,11 +135,11 @@ describe('SmbUsersgroupsResourcePageComponent', () => {
 
   describe('Edge cases in buildOverviewFields', () => {
     it('should handle null/missing values gracefully', () => {
-      const edgeCaseData = ({
+      const edgeCaseData = {
         users_groups_id: 'empty-standalone',
         linked_to_cluster: false,
         values: null // Values is null
-      } as unknown) as SMBUsersGroups;
+      } as unknown as SMBUsersGroups;
 
       smbServiceMock.getUsersGroups.mockReturnValue(of(edgeCaseData));
       fixture.detectChanges();

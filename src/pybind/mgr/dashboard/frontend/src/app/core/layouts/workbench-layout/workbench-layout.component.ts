@@ -134,8 +134,8 @@ export class WorkbenchLayoutComponent implements OnInit, OnDestroy {
       route = route.firstChild;
     }
     this.showBreadcrumbsLayout = !route?.pathFromRoot.some(
-          (snapshot) => snapshot.routeConfig?.data?.['showBreadcrumbsLayout'] === false
-        );
+      (snapshot) => snapshot.routeConfig?.data?.['showBreadcrumbsLayout'] === false
+    );
 
     const hiddenRoute = this.findRouteWithData(route, 'pageHeaderHidden');
     if (hiddenRoute?.routeConfig?.data?.['pageHeaderHidden']) {

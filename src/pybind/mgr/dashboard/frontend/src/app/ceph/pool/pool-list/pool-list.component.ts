@@ -60,15 +60,12 @@ export class PoolListComponent extends ListWithDetails implements OnInit {
   @ViewChild('poolConfigurationSourceTpl')
   poolConfigurationSourceTpl!: TemplateRef<any>;
 
-<<<<<<< HEAD
   @ViewChild('poolEnableTpl', { static: true })
   poolEnableTpl!: TemplateRef<any>;
 
   @ViewChild('poolNoPermsTpl', { static: true })
   poolNoPermsTpl!: TemplateRef<any>;
 
-=======
->>>>>>> a088b6d5383 (mgr/dashboard: migrated pool table tabs into resource pages)
   pools: Pool[] = [];
   columns: CdTableColumn[] = [];
   selection = new CdTableSelection();
@@ -77,11 +74,7 @@ export class PoolListComponent extends ListWithDetails implements OnInit {
   tableActions: CdTableAction[] = [];
   tableStatus = new TableStatusViewCache();
   cacheTiers: any[] = [];
-<<<<<<< HEAD
   monAllowPoolDelete$ = new BehaviorSubject<boolean>(false);
-=======
-  monAllowPoolDelete = false;
->>>>>>> a088b6d5383 (mgr/dashboard: migrated pool table tabs into resource pages)
   ecProfileList: ErasureCodeProfile[] = [];
   viewUrl = '/pool/view';
 

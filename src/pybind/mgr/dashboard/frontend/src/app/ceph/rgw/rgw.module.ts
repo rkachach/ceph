@@ -175,12 +175,9 @@ import { NfsClusterFormComponent } from '../nfs/nfs-cluster-form/nfs-cluster-for
     TimePickerComponent,
     AreaChartComponent,
     ComponentsModule,
-<<<<<<< HEAD
     ContentSwitcherModule,
-    NfsModule
-=======
+    NfsModule,
     SmbModule
->>>>>>> cddffddd1cb (mgr/dashboard: SMB on RGW - Add Navigation)
   ],
   exports: [
     RgwDaemonDetailsComponent,

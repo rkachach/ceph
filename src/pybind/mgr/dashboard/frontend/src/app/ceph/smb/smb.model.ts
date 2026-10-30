@@ -20,7 +20,7 @@ export const CLIENT_COMPAT = {
   MacOS: 'macos'
 } as const;
 
-export type ClientCompat = typeof CLIENT_COMPAT[keyof typeof CLIENT_COMPAT];
+export type ClientCompat = (typeof CLIENT_COMPAT)[keyof typeof CLIENT_COMPAT];
 
 export interface ClusterRequestModel {
   cluster_resource: SMBCluster;

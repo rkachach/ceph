@@ -12,15 +12,16 @@
     (fetchData)="loadUsersGroups()"
     (updateSelection)="updateSelection($event)"
   >
-  <div class="table-actions">
-    <cd-table-actions
-      [permission]="permission"
-      [selection]="selection"
-      [tableActions]="tableActions">
-    </cd-table-actions>
-  </div>
-</cd-table>
-</ng-container>
+    <div class="table-actions">
+      <cd-table-actions
+        [permission]="permission"
+        [selection]="selection"
+        [tableActions]="tableActions"
+      >
+      </cd-table-actions>
+    </div>
+  </cd-table>
+}
 
 <ng-template
   #groupsNamesTpl

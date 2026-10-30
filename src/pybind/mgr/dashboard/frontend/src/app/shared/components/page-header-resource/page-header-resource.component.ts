@@ -34,7 +34,10 @@ export class PageHeaderResourceComponent implements OnInit, OnDestroy {
 
   breadcrumbs: IBreadcrumb[] = [];
 
-  constructor(private router: Router, private routeBreadcrumbsService: RouteBreadcrumbsService) {}
+  constructor(
+    private router: Router,
+    private routeBreadcrumbsService: RouteBreadcrumbsService
+  ) {}
 
   ngOnInit(): void {
     this.updateBreadcrumbs();

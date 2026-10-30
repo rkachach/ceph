@@ -23,7 +23,10 @@ export class SmbUsersgroupsResourcePageComponent implements OnInit, OnDestroy {
   overviewFields: OverviewField[] = [];
   columns: CdTableColumn[] = [];
 
-  constructor(private route: ActivatedRoute, private smbService: SmbService) {}
+  constructor(
+    private route: ActivatedRoute,
+    private smbService: SmbService
+  ) {}
 
   ngOnInit(): void {
     this.section = this.route.snapshot.data['section'] ?? 'overview';

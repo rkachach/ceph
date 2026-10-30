@@ -10,20 +10,24 @@
       >Pools List</a
     >
     <ng-template ngbNavContent>
-      <cd-table #table
-                id="pool-list"
-                [data]="pools"
-                [columns]="columns"
-                selectionType="single"
-                [status]="tableStatus"
-                [autoReload]="-1"
-                (fetchData)="taskListService.fetch()"
-                (updateSelection)="updateSelection($event)">
-        <cd-table-actions id="pool-list-actions"
-                          class="table-actions"
-                          [permission]="permissions.pool"
-                          [selection]="selection"
-                          [tableActions]="tableActions">
+      <cd-table
+        #table
+        id="pool-list"
+        [data]="pools"
+        [columns]="columns"
+        selectionType="single"
+        [status]="tableStatus"
+        [autoReload]="-1"
+        (fetchData)="taskListService.fetch()"
+        (updateSelection)="updateSelection($event)"
+      >
+        <cd-table-actions
+          id="pool-list-actions"
+          class="table-actions"
+          [permission]="permissions.pool"
+          [selection]="selection"
+          [tableActions]="tableActions"
+        >
         </cd-table-actions>
       </cd-table>
     </ng-template>
@@ -99,13 +103,4 @@
     Pool deletion is currently disabled.<br />
     You do not have permissions to enable. Please contact administrator.
   </p>
-</ng-template>
-
-<ng-template #poolNameTpl
-             let-row="data.row">
-  <a cdsLink
-     [routerLink]="[viewUrl, row.pool_name | encodeUri]"
-     (click)="$event.stopPropagation()">
-    {{ row.pool_name }}
-  </a>
 </ng-template>

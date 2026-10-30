@@ -6,9 +6,7 @@ import { SMB_BASE_CEPHFS } from '~/app/shared/constants/smb.constant';
  * Nested routes (e.g. cluster overview hosting the share list) do not always
  * inherit parent route data. Walk pathFromRoot to resolve SMB context.
  */
-export function resolveSmbRouteData(
-  route: ActivatedRoute
-): {
+export function resolveSmbRouteData(route: ActivatedRoute): {
   isRgw: boolean;
   smbBasePath: string;
 } {

@@ -1,143 +1,15 @@
 @if (orchStatus$ | async; as orchStatus) {
-<div cdsCol
-     [columnNumbers]="{ md: 4 }">
-  <ng-container *cdFormLoading="loading">
-    <form name="smbForm"
-          #formDir="ngForm"
-          [formGroup]="smbForm"
-          novalidate>
-      <div i18n="form title"
-           class="form-header">
-        {{ action | titlecase }} {{ resource | upperFirst }}
-      </div>
-
-      <!-- Cluster Id -->
-      <div class="form-item">
-        <cds-text-label
-          labelInputID="cluster_id"
-          i18n
-          helperText="Unique identifier"
-          i18n-helperText
-          cdRequiredField="Cluster Name"
-          [disabled]="isEdit"
-          [invalid]="smbForm.controls.cluster_id.invalid && smbForm.controls.cluster_id.dirty"
-          [invalidText]="clusterError"
-          >Cluster Name
-          <input
-            cdsText
-            type="text"
-            id="cluster_id"
-            formControlName="cluster_id"
-            [invalid]="smbForm.controls.cluster_id.invalid && smbForm.controls.cluster_id.dirty"
-          />
-        </cds-text-label>
-        <ng-template #clusterError>
-          <span
-            class="invalid-feedback"
-            *ngIf="smbForm.showError('cluster_id', formDir, 'required')"
-            i18n
-            >This field is required.</span
-          >
-        </ng-template>
-      </div>
-
-      <!-- Client Compatibility -->
-      <div class="form-item">
-        <cds-checkbox id="client_compat"
-                      formControlName="client_compat"
-                      i18n>macOS Compatibility
-        </cds-checkbox>
-        <cd-help-text i18n>
-          Enable macOS-specific SMB compatibility features (AAPL extensions, fruit VFS module).
-        </cd-help-text>
-      </div>
-      <!-- Auth Mode -->
-      <div class="form-item">
-        <cds-select
-          formControlName="auth_mode"
-          label="Authentication Mode"
-          cdRequiredField="Authentication Mode"
-          id="auth_mode"
-          [invalid]="smbForm.controls.auth_mode.invalid && smbForm.controls.auth_mode.dirty"
-          [invalidText]="authModeError"
-          (change)="onAuthModeChange()"
-          [disabled]="isEdit"
-          helperText="Active-directory authentication for domain member servers and User authentication for
-          Stand-alone servers configuration."
-          i18n-helperText
-        >
-          <option value="active-directory"
-                  i18n>Active Directory</option>
-          <option value="user"
-                  i18n>User</option>
-        </cds-select>
-        <ng-template #authModeError>
-          <span
-            class="invalid-feedback"
-            *ngIf="smbForm.showError('auth_mode', formDir, 'required')"
-            i18n
-            >This field is required.</span
-          >
-        </ng-template>
-      </div>
-
-      <!-- Domain Settings -->
-      <div class="form-item"
-           *ngIf="smbForm.get('auth_mode').value === AUTHMODE.ActiveDirectory">
-        <div cdsCol
-             [columnNumbers]="{ md: 12 }"
-             class="d-flex">
-          <cds-text-label labelInputID="domain_settings"
-                          i18n
-                          cdRequiredField="Domain Settings">Active Directory (AD) Settings
-            <div class="cds-input-group">
-              <input
-                cdsText
-                type="text"
-                id="domain_settings"
-                formControlName="domain_settings"
-                [value]="domainSettingsObject?.realm"
-                (click)="editDomainSettingsModal()"
-                [invalid]="
-                  !smbForm.controls.domain_settings.valid &&
-                  smbForm.controls.domain_settings.dirty &&
-                  smbForm.controls.domain_settings.touched
-                "
-              />
-              <cds-icon-button kind="ghost"
-                               (click)="editDomainSettingsModal()"
-                               size="md">
-                <svg cdsIcon="edit"
-                     size="32"
-                     class="cds--btn__icon"
-                     icon></svg>
-              </cds-icon-button>
-
-              <cds-icon-button kind="danger"
-                               (click)="deleteDomainSettingsModal()"
-                               size="md">
-                <svg cdsIcon="trash-can"
-                     size="32"
-                     class="cds--btn__icon"
-                     icon></svg>
-              </cds-icon-button>
-            </div>
-          </cds-text-label>
-        </div>
-        <span
-          class="invalid-feedback"
-          *ngIf="
-            smbForm.get('domain_settings').hasError('required') &&
-            smbForm.controls.domain_settings.touched
-          "
-          i18n>Specify the Realm and AD access resources in the Domain Settings field.</span
-        >
-        <div></div>
-      </div>
-
-      <!-- User Group Settings -->
-      <ng-container formArrayName="joinSources"
-                    *ngFor="let _ of joinSources.controls; index as i">
+  <div
+    cdsCol
+    [columnNumbers]="{ md: 4 }"
+  >
+    <ng-container *cdFormLoading="loading">
+      <form
+        name="smbForm"
+        #formDir="ngForm"
+        [formGroup]="smbForm"
+        novalidate
+      >
         <div
           i18n="form title"
           class="form-header"
@@ -173,6 +45,18 @@
               >
             }
           </ng-template>
+        </div>
+        <!-- Client Compatibility -->
+        <div class="form-item">
+          <cds-checkbox
+            id="client_compat"
+            formControlName="client_compat"
+            i18n
+            >macOS Compatibility
+          </cds-checkbox>
+          <cd-help-text i18n>
+            Enable macOS-specific SMB compatibility features (AAPL extensions, fruit VFS module).
+          </cd-help-text>
         </div>
         <!-- Auth Mode -->
         <div class="form-item">
@@ -407,6 +291,7 @@
               @if (smbForm.controls.placement.value === 'label') {
                 <div class="form-item">
                   <cds-combo-box
+                    cdComboBoxSearchReset
                     type="multi"
                     selectionFeedback="top-after-reopen"
                     label="Label"
@@ -439,6 +324,7 @@
               @if (smbForm.controls.placement.value === 'hosts') {
                 <div class="form-item">
                   <cds-combo-box
+                    cdComboBoxSearchReset
                     type="multi"
                     selectionFeedback="top-after-reopen"
                     label="Hosts"

@@ -30,10 +30,10 @@ describe('RouteBreadcrumbsService', () => {
 
   // Helper to create mock ActivatedRouteSnapshots
   const createMockRoute = (data?: any, firstChild?: any): ActivatedRouteSnapshot => {
-    return ({
+    return {
       routeConfig: { data },
       firstChild
-    } as unknown) as ActivatedRouteSnapshot;
+    } as unknown as ActivatedRouteSnapshot;
   };
 
   beforeEach(() => {

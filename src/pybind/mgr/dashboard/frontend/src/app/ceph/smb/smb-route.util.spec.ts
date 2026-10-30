@@ -6,11 +6,11 @@ import { resolveSmbRouteData } from './smb-route.util';
 
 describe('resolveSmbRouteData', () => {
   const mockActivatedRoute = (snapshotDataList: Record<string, unknown>[]): ActivatedRoute => {
-    return ({
+    return {
       pathFromRoot: snapshotDataList.map((data) => ({
         snapshot: { data }
       }))
-    } as unknown) as ActivatedRoute;
+    } as unknown as ActivatedRoute;
   };
 
   it('should return default values when no route in the tree has smbBasePath', () => {

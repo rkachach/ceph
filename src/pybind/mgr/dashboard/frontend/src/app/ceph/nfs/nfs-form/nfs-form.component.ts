@@ -51,7 +51,7 @@ export class NfsFormComponent extends CdForm implements OnInit {
 
   @ViewChild(NfsRateLimitComponent, { static: false })
   nfsRateLimitComponent!: NfsRateLimitComponent;
-  
+
   readonly routes = {
     RGW_BUCKET_CREATE: '/rgw/bucket/create'
   };

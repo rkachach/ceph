@@ -40,12 +40,8 @@ export class HostService extends ApiClient {
 
   constructor(
     private http: HttpClient,
-<<<<<<< HEAD
-    private deviceService: DeviceService
-=======
     private deviceService: DeviceService,
     private orchService: OrchestratorService
->>>>>>> 64ae10cc7f5 (mgr/dashboard: revamped hosts overview resource page)
   ) {
     super();
   }
