@@ -14,6 +14,7 @@
 
 #include <openssl/err.h>
 #include <openssl/ssl.h>
+#include <openssl/store.h>
 extern "C" {
 #include "kmip.h"
 #include "kmip_bio.h"
@@ -84,6 +85,10 @@ private:
   const char *clientkey = 0;
   const char *capath = 0;
   const char *host = 0;
+  const char *server_name = 0;
+  const char *verify_name = 0;
+  const char *chain_file = 0;
+  bool dont_verify_ssl = false;
   const char *portstring = 0;
   const char *username = 0;
   const char *password = 0;
@@ -114,6 +119,31 @@ public:
     host = v;
     return *this;
   }
+  RGWKmipHandleBuilder& set_server_name(const std::string &v) {
+    if (v != "-") {
+      const char *s = v.c_str();
+      server_name = s;
+    }
+    return *this;
+  }
+  RGWKmipHandleBuilder& set_verify_name(const std::string &v) {
+    if (v != "-") {
+      const char *s = v.c_str();
+      verify_name = s;
+    }
+    return *this;
+  }
+  RGWKmipHandleBuilder& set_chain_file(const std::string &v) {
+    const char *s = v.c_str();
+    if (*s) {
+      chain_file = s;
+    }
+    return *this;
+  }
+  RGWKmipHandleBuilder& set_verify_ssl(bool v) {
+    dont_verify_ssl = !v;
+    return *this;
+  }
   RGWKmipHandleBuilder& set_portstring(const char *v) {
     portstring = v;
     return *this;
@@ -133,6 +163,8 @@ public:
     return *this;
   }
   RGWKmipHandle *build() const;
+private:
+  int load_certs(const char *chain_file, STACK_OF(X509) **chain) const;
 };
 
 static int
@@ -149,19 +181,90 @@ ERR_print_errors_ceph(CephContext *cct)
   ERR_print_errors_cb(kmip_write_an_error_helper, cct);
 }
 
+int RGWKmipHandleBuilder::load_certs(const char *chain_file,
+  STACK_OF(X509) **chain) const
+{
+  int r = 0;
+  BIO *bio = 0;
+  STACK_OF(X509) *certs = 0;
+  OSSL_STORE_CTX *store = NULL;
+  int ncerts = 0;
+
+  bio = BIO_new_file(chain_file, "r");
+  if (!bio) {
+    goto Done;
+  }
+  certs = sk_X509_new_null();
+  if (!certs) {
+    lderr(cct) << "out of memory loading kmip chain file" << dendl;
+    goto Done;
+  }
+  store = OSSL_STORE_open(chain_file, NULL, NULL, NULL, NULL);
+  if (!store) {
+    lderr(cct) << "can't open kmip chain file "
+      << chain_file << dendl;
+    goto Done;
+  }
+  while (!OSSL_STORE_eof(store)) {
+    OSSL_STORE_INFO *info = OSSL_STORE_load(store);
+    if (!info) {
+      break;
+    }
+    int type = OSSL_STORE_INFO_get_type(info);
+    int ok = 1;
+    switch(type) {
+    case OSSL_STORE_INFO_CERT: {
+      ok = X509_add_cert(certs,
+        OSSL_STORE_INFO_get1_CERT(info),
+        X509_ADD_FLAG_DEFAULT);
+      ncerts += ok;
+      }; break;
+    default:
+      // ignore any other type
+      break;
+    }
+    OSSL_STORE_INFO_free(info);
+    if (!ok) {
+      lderr(cct) << "failed processing kmip chain file "
+        << chain_file << dendl;
+      goto Done;
+    }
+  }
+  if (!ncerts) {
+    lderr(cct) << "Found no certs in kmip chain file "
+      << chain_file << dendl;
+    goto Done;
+  }
+  *chain = certs;
+  certs = 0;
+  r = 1;
+Done:
+  if (store)
+    OSSL_STORE_close(store);
+  if (bio)
+    BIO_free(bio);
+  if (certs) {
+    sk_X509_pop_free(certs, X509_free);
+    *chain = 0;
+  }
+  return r;
+}
+
 RGWKmipHandle *
 RGWKmipHandleBuilder::build() const
 {
   int failed = 1;
   RGWKmipHandle *r = new RGWKmipHandle();
   TextString *up = 0;
-	size_t ns;
+  size_t ns;
+  STACK_OF(X509) *chain = 0;
+  const char *hostnm, *servernm, *verifynm;
 
   r->ctx = SSL_CTX_new(TLS_client_method());
 
   if (!clientcert)
     ;
-  else if (SSL_CTX_use_certificate_file(r->ctx, clientcert, SSL_FILETYPE_PEM) != 1) {
+  else if (SSL_CTX_use_certificate_chain_file(r->ctx, clientcert) != 1) {
     lderr(cct) << "ERROR: can't load client cert from "
       << clientcert << dendl;
     ERR_print_errors_ceph(cct);
@@ -186,16 +289,56 @@ RGWKmipHandleBuilder::build() const
     ERR_print_errors_ceph(cct);
     goto Done;
   }
+  if (!chain_file)
+    ;
+  else if (!load_certs(chain_file, &chain)) {
+    fprintf(stderr,"Can't load chain_file <%s>\n", chain_file);
+    ERR_print_errors_ceph(cct);
+    goto Done;
+  }
+  else if (!SSL_CTX_set1_chain(r->ctx, chain)) {
+    fprintf(stderr,"Can't set chain certs from <%s>\n", chain_file);
+    ERR_print_errors_ceph(cct);
+    goto Done;
+  }
+  if (!dont_verify_ssl) {
+    SSL_CTX_set_verify(r->ctx, SSL_VERIFY_PEER, NULL);
+  }
   r->bio = BIO_new_ssl_connect(r->ctx);
   if (!r->bio) {
     lderr(cct) << "BIO_new_ssl_connect failed" << dendl;
     goto Done;
   }
   BIO_get_ssl(r->bio, &r->ssl);
-  SSL_set_mode(r->ssl, SSL_MODE_AUTO_RETRY);
 
   BIO_set_conn_hostname(r->bio, host);
   BIO_set_conn_port(r->bio, portstring);
+
+  hostnm = BIO_get_conn_hostname(r->bio);
+  servernm = server_name;
+  verifynm = verify_name;
+  if (servernm && !*servernm) {
+  } else {
+    if (!servernm)
+      servernm = hostnm;
+    if (!SSL_set_tlsext_host_name(r->ssl, servernm)) {
+      lderr(cct) << "SSL_set_tlsext_host_name failed " << servernm << dendl;
+      ERR_print_errors_ceph(cct);
+      goto Done;
+    }
+  }
+  if (verifynm && !*verifynm) {
+  } else {
+    if (!verifynm)
+      verifynm = *servernm ? servernm : hostnm;
+    if (!SSL_set1_host(r->ssl, verifynm)) {
+      lderr(cct) << "SSL_set1_host failed " << verifynm << dendl;
+      ERR_print_errors_ceph(cct);
+      goto Done;
+    }
+  }
+  SSL_set_mode(r->ssl, SSL_MODE_AUTO_RETRY);
+
   if (BIO_do_connect(r->bio) != 1) {
     lderr(cct) << "BIO_do_connect failed to " << host
       << ":" << portstring << dendl;
@@ -236,7 +379,7 @@ RGWKmipHandleBuilder::build() const
     r->credential->credential_value = r->upc;
     int i = kmip_add_credential(r->kmip_ctx, r->credential);
     if (i != KMIP_OK) {
-      fprintf(stderr,"failed to add credential to kmip\n");
+      lderr(cct) << "failed to add credential to kmip" << dendl;
       goto Done;
     }
   }
@@ -275,7 +418,6 @@ RGWKmipHandle*
 RGWKmipHandles::get_kmip_handle()
 {
   RGWKmipHandle* kmip = 0;
-  const char *hostaddr = cct->_conf->rgw_crypt_kmip_addr.c_str();
   {
     std::lock_guard lock{cleaner_lock};
     if (!saved_kmip.empty()) {
@@ -283,6 +425,7 @@ RGWKmipHandles::get_kmip_handle()
       saved_kmip.erase(saved_kmip.begin());
     }
   }
+  const char *hostaddr = cct->_conf->rgw_crypt_kmip_addr.c_str();
   if (!kmip && hostaddr) {
     char *hosttemp = strdup(hostaddr);
     char *port = strchr(hosttemp, ':');
@@ -293,6 +436,10 @@ RGWKmipHandles::get_kmip_handle()
       .set_clientkey(cct->_conf->rgw_crypt_kmip_client_key)
       .set_capath(cct->_conf->rgw_crypt_kmip_ca_path)
       .set_host(hosttemp)
+      .set_server_name(cct->_conf->rgw_crypt_kmip_server_name)
+      .set_verify_name(cct->_conf->rgw_crypt_kmip_verify_name)
+      .set_chain_file(cct->_conf->rgw_crypt_kmip_chain_file)
+      .set_verify_ssl(cct->_conf->rgw_crypt_kmip_verify_ssl)
       .set_portstring(port ? port : "5696")
       .set_username(cct->_conf->rgw_crypt_kmip_username)
       .set_password(cct->_conf->rgw_crypt_kmip_password)

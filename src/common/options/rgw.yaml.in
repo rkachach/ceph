@@ -3426,7 +3426,48 @@ options:
 - name: rgw_crypt_kmip_addr
   type: str
   level: advanced
-  desc: kmip server address
+  desc: address to connect to for the kmip server.
+  services:
+  - rgw
+  with_legacy: true
+- name: rgw_crypt_kmip_server_name
+  type: str
+  level: advanced
+  desc: if kmip server supports SNI, send this different name to the server.
+  long_desc: This defaults to rgw_crypt_kmip_addr.  If the kmip server
+    has multiple certificates and supports SNI, this tells the kmip
+    server which certificate to return.  The special name "-" will turn off
+    sending any name to the kmip server.
+  services:
+  - rgw
+  with_legacy: true
+- name: rgw_crypt_kmip_verify_name
+  type: str
+  level: advanced
+  desc: verify kmip server matches this not server_name
+  long_desc: This defaults to rgw_crypt_kmip_server_name, which defaults
+    to rgw_crypt_kmip_addr.  The kmip server may return a server certificate
+    for a different name than what we expect.  This option can
+    be used to change the expected name, which must match
+    in order to verify the server's identity.
+  services:
+  - rgw
+  with_legacy: true
+- name: rgw_crypt_kmip_chain_file
+  type: str
+  level: advanced
+  desc: file with intermediate certificates for the kmip client certificate
+  long_desc: Intermediate certificates may need to be included if
+    the client certificate is not directly signed by the CA
+    used by the kmip server to verify client identities.
+  services:
+  - rgw
+  with_legacy: true
+- name: rgw_crypt_kmip_verify_ssl
+  type: bool
+  level: advanced
+  desc: Should RGW verify the kmip server SSL certificate
+  default: true
   services:
   - rgw
   with_legacy: true
