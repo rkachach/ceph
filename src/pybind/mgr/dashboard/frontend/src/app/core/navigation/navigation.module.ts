@@ -25,6 +25,7 @@ import {
 
 import { AppRoutingModule } from '~/app/app-routing.module';
 import { SharedModule } from '~/app/shared/shared.module';
+import { PaverModule } from '../paver/paver.module';
 import { ModalCdsService } from '~/app/shared/services/modal-cds.service';
 
 import { AuthModule } from '../auth/auth.module';
@@ -85,6 +86,7 @@ import { NotificationItemComponent } from './notification-panel/notification-ite
     NgbDropdownModule,
     AppRoutingModule,
     SharedModule,
+    PaverModule,
     SimplebarAngularModule,
     RouterModule,
     UIShellModule,

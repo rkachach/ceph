@@ -37,12 +37,23 @@ class CephadmNoImage(Enum):
 CEPH_TYPES = ['mgr', 'mon', 'crash', 'osd', 'mds', 'rgw',
               'rbd-mirror', 'cephfs-mirror', 'ceph-exporter']
 GATEWAY_TYPES = ['iscsi', 'nfs', 'nvmeof', 'smb']
+# rgw is a gateway too, but it uses the ceph container image and is therefore
+# listed in CEPH_TYPES, which also places it in the upgrade order. Use this
+# when you mean every gateway daemon type regardless of the image it uses.
+ALL_GATEWAY_TYPES = GATEWAY_TYPES + ['rgw']
 MONITORING_STACK_TYPES = ['node-exporter', 'prometheus',
-                          'alertmanager', 'grafana', 'loki', 'promtail', 'alloy']
+                          'alertmanager', 'grafana', 'loki', 'promtail', 'alloy',
+                          'pushgateway']
 MGMT_GATEWAY_STACK_TYPES = ['mgmt-gateway', 'oauth2-proxy']
+INGRESS_TYPES = ['haproxy', 'keepalived']
 RESCHEDULE_FROM_OFFLINE_HOSTS_TYPES = ['haproxy', 'nfs', 'keepalived']
 
-CEPH_UPGRADE_ORDER = CEPH_TYPES + GATEWAY_TYPES + MONITORING_STACK_TYPES + MGMT_GATEWAY_STACK_TYPES
+# Daemon types that must be upgraded one at a time (serially).
+# osd/mds/mon use the mon ok-to-stop gate; ingress daemons have no
+# such gate but must still be rolled one-at-a-time to preserve HA.
+SERIAL_UPGRADE_DAEMON_TYPES = ['osd', 'mds', 'mon'] + INGRESS_TYPES
+
+CEPH_UPGRADE_ORDER = CEPH_TYPES + GATEWAY_TYPES + INGRESS_TYPES + MONITORING_STACK_TYPES + MGMT_GATEWAY_STACK_TYPES
 
 # these daemon types use the ceph container image
 CEPH_IMAGE_TYPES = CEPH_TYPES + ['iscsi', 'nfs', 'node-proxy']
@@ -50,7 +61,7 @@ CEPH_IMAGE_TYPES = CEPH_TYPES + ['iscsi', 'nfs', 'node-proxy']
 # these daemons do not use the ceph image. There are other daemons
 # that also don't use the ceph image, but we only care about those
 # that are part of the upgrade order here
-NON_CEPH_IMAGE_TYPES = MONITORING_STACK_TYPES + ['nvmeof', 'smb'] + MGMT_GATEWAY_STACK_TYPES
+NON_CEPH_IMAGE_TYPES = MONITORING_STACK_TYPES + ['nvmeof', 'smb'] + MGMT_GATEWAY_STACK_TYPES + INGRESS_TYPES
 
 # Used for _run_cephadm used for check-host etc that don't require an --image parameter
 cephadmNoImage = CephadmNoImage.token
@@ -69,22 +80,18 @@ SERVICE_CIPHER = 'aes256k'
 
 
 def auth_allowed_cipher_names_from_mon_map(mon_map: Any) -> List[str]:
-    """Return auth_allowed_ciphers names from a MonMap dump (mgr get('mon_map'))."""
+    """Return auth_allowed_ciphers names from a MonMap dump (mgr get('mon_map')).
+    """
     if not isinstance(mon_map, dict):
         return []
-    raw = mon_map.get('auth_allowed_ciphers') or []
-    if isinstance(raw, str):
-        return [part.strip() for part in raw.split(',') if part.strip()]
+    raw = mon_map.get('auth_allowed_ciphers')
     if not isinstance(raw, list):
         return []
     names: List[str] = []
     for item in raw:
-        if isinstance(item, dict):
-            name = item.get('name')
-            if name:
-                names.append(str(name))
-        elif isinstance(item, str) and item.strip():
-            names.append(item.strip())
+        name = item.get('name') if isinstance(item, dict) else None
+        if name:
+            names.append(str(name))
     return names
 
 
@@ -92,6 +99,18 @@ def allowed_ciphers_are_aes256k_only(cipher_names: List[str]) -> bool:
     """True when allowed ciphers are already restricted to aes256k (no legacy aes)."""
     names = {name.strip() for name in cipher_names if name and name.strip()}
     return names == {ROTATION_CIPHER}
+
+
+def auth_service_cipher_name_from_mon_map(mon_map: Any) -> Optional[str]:
+    """Return the auth_service_cipher name from a MonMap dump (mgr get('mon_map')).
+    """
+    if not isinstance(mon_map, dict):
+        return None
+    raw = mon_map.get('auth_service_cipher')
+    if not isinstance(raw, dict):
+        return None
+    name = raw.get('name')
+    return str(name) if name else None
 
 
 DEFAULT_SSH_CONFIG = """

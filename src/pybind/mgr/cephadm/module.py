@@ -54,12 +54,13 @@ from ceph.deployment.service_spec import (
     TunedProfileSpec,
     MgmtGatewaySpec,
     NvmeofServiceSpec,
+    NFSServiceSpec,
     CertificateSource
 )
 from ceph.deployment.drive_group import DeviceSelection
 from ceph.utils import str_to_datetime, datetime_to_str, datetime_now
 from ceph.cryptotools.select import choose_crypto_caller
-from cephadm.serve import CephadmServe
+from cephadm.serve import CephadmServe, _ceph_service_next_action
 from cephadm.services.cephadmservice import CephadmDaemonDeploySpec
 from cephadm.services.osd import OsdIdClaims
 from cephadm.http_server import CephadmHttpServer
@@ -128,6 +129,7 @@ from .configchecks import CephadmConfigChecks
 from .offline_watcher import OfflineHostWatcher
 from .tuned_profiles import TunedProfileUtils
 from .ceph_volume import CephVolume
+from .version_tracker import VersionTracker
 
 try:
     import asyncssh
@@ -158,6 +160,10 @@ os._exit = os_exit_noop   # type: ignore
 
 DEFAULT_IMAGE = 'quay.io/ceph/ceph'
 
+# Pool type constants from include/rados.h / pg_pool_t (CEPH_PG_TYPE_*)
+CEPH_POOL_TYPE_REPLICATED = 1
+CEPH_POOL_TYPE_ERASURE = 3
+
 
 def host_exists(hostname_position: int = 1) -> Callable:
     """Check that a hostname exists in the inventory"""
@@ -181,6 +187,7 @@ def host_exists(hostname_position: int = 1) -> Callable:
 
 class CephadmOrchestrator(orchestrator.Orchestrator, MgrModule):
     CLICommand = CephadmCLICommand
+
     _STORE_HOST_PREFIX = "host"
 
     instance = None
@@ -449,6 +456,32 @@ class CephadmOrchestrator(orchestrator.Orchestrator, MgrModule):
             desc='Maximum number of OSD daemons upgraded in parallel.'
         ),
         Option(
+            'max_parallel_daemon_upgrades',
+            type='int',
+            default=1,
+            desc='Maximum number of daemons upgraded at the same time within one '
+            'upgrade pass. The daemons selected for the pass are upgraded in batches '
+            'of this many, and the pass stops once an upgrade in a batch has failed. '
+            'This caps how many daemons are down at once, it does not change which '
+            'daemons a pass picks up (ok-to-stop, ok-to-upgrade and '
+            'max_parallel_osd_upgrades still decide that), and the serve loop is only '
+            're-entered between passes. The default of 1 upgrades one daemon after '
+            'another. Set to 0 to upgrade the whole pass at once, batched per host '
+            'and with all hosts handled concurrently.'
+        ),
+        Option(
+            'max_gateway_upgrades_per_pass',
+            type='int',
+            default=16,
+            min=0,
+            desc='Maximum number of gateway daemons (rgw, iscsi, nfs, nvmeof, smb) '
+            'upgraded in a single upgrade pass. For rgw, iscsi, nvmeof and smb this is '
+            'a per-daemon cap and a service larger than it is split across passes. nfs '
+            'daemons are batched by whole services instead, because restarting one nfs '
+            'daemon puts the rest of its service into a grace period, so a pass may '
+            'exceed this value when a single nfs service is larger than it.'
+        ),
+        Option(
             'pg_autoscale_during_upgrade',
             type='bool',
             default=False,
@@ -685,6 +718,7 @@ class CephadmOrchestrator(orchestrator.Orchestrator, MgrModule):
             self.container_image_snmp_gateway = ''
             self.container_image_nginx = ''
             self.container_image_oauth2_proxy = ''
+            self.container_image_pushgateway = ''
             self.container_image_samba = ''
             self.container_image_samba_metrics = ''
             self.warn_on_stray_hosts = True
@@ -728,7 +762,9 @@ class CephadmOrchestrator(orchestrator.Orchestrator, MgrModule):
             self.apply_spec_fails: List[Tuple[str, str]] = []
             self.max_osd_draining_count = 10
             self.max_parallel_osd_upgrades = 16
+            self.max_parallel_daemon_upgrades = 1
             self.upgrade_osd_flags = 'noout,noscrub,nodeep-scrub'
+            self.max_gateway_upgrades_per_pass = 16
             self.device_enhanced_scan = False
             self.inventory_list_all = False
             self.cgroups_split = True
@@ -774,6 +810,8 @@ class CephadmOrchestrator(orchestrator.Orchestrator, MgrModule):
         self.ssh._reconfig_ssh()
 
         CephadmOrchestrator.instance = self
+
+        self.version_tracker = VersionTracker(self)
 
         self.upgrade = CephadmUpgrade(self)
 
@@ -1314,6 +1352,18 @@ class CephadmOrchestrator(orchestrator.Orchestrator, MgrModule):
                     return list(ifaces.values())[0][0]
                 logger.error(f'{spec_network} from {sspec.service_name()} spec does not overlap with {host_network} on {host}')
         return None
+
+    def get_bond_members(self, host: str, iface: str) -> Set[str]:
+        """Return the member devices of iface on host, empty if it is not a bond.
+
+        Read from the interface metadata already collected by 'cephadm
+        gather-facts', which reports a bond's member devices as its
+        lower_devs_list.
+        """
+        nic = self.cache.get_facts(host).get('interfaces', {}).get(iface, {})
+        if nic.get('nic_type') != 'bonding':
+            return set()
+        return set(nic.get('lower_devs_list') or [])
 
     @staticmethod
     def can_run() -> Tuple[bool, str]:
@@ -2220,6 +2270,7 @@ class CephadmOrchestrator(orchestrator.Orchestrator, MgrModule):
                 'nvmeof': self.container_image_nvmeof,
                 'prometheus': self.container_image_prometheus,
                 'promtail': self.container_image_promtail,
+                'pushgateway': self.container_image_pushgateway,
                 'alloy': self.container_image_alloy,
                 'snmp-gateway': self.container_image_snmp_gateway,
                 'mgmt-gateway': self.container_image_nginx,
@@ -2565,7 +2616,10 @@ Then run the following:
             except MonCommandFailed as e:
                 self.log.error(f'Couldn\'t remove host {host} from CRUSH map: {str(e)}')
                 return (f'Cephadm failed removing host {host}\n'
-                        f'Failed to remove host {host} from the CRUSH map: {str(e)}')
+                        f'Failed to remove host {host} from the CRUSH map: {str(e)}\n'
+                        f'OSDs may still be present in the CRUSH bucket. '
+                        f"Remove them with 'ceph orch osd rm' or "
+                        f"'ceph orch host drain {host}' first.")
 
         self.inventory.rm_host(host)
         self.cache.rm_host(host)
@@ -3484,7 +3538,7 @@ Then run the following:
     def remove_daemons(self, names):
         # type: (List[str]) -> List[str]
         args = []
-        for host, dm in self.cache.daemons.items():
+        for host, dm in list(self.cache.daemons.items()):
             for name in names:
                 if name in dm:
                     args.append((name, host))
@@ -3918,6 +3972,7 @@ Then run the following:
 
     @handle_orch_error
     def create_osds(self, drive_group: DriveGroupSpec, skip_validation: bool = False) -> str:
+        self.osd_service.validate_encryption(drive_group)
         hosts: List[HostSpec] = self.inventory.all_specs()
         filtered_hosts: List[str] = drive_group.placement.filter_matching_hostspecs(hosts)
         if not filtered_hosts:
@@ -4004,6 +4059,36 @@ Then run the following:
 
         create_ganesha_pool(self)
         self.created_ganesha_pool = True
+
+    def _check_pool_supports_omap(self, pool: str, service_name: str) -> None:
+        osd_map = self.get('osd_map')
+        pools = osd_map.get('pools', []) if isinstance(osd_map, dict) else []
+        pool_info = None
+        for p in pools:
+            if p.get('pool_name') == pool:
+                pool_info = p
+                break
+        if pool_info is None:
+            raise OrchestratorError(
+                f'Pool "{pool}" was not found in the OSD map. '
+                f'Cannot verify OMAP support for service "{service_name}".'
+            )
+        if pool_info.get('type') == CEPH_POOL_TYPE_REPLICATED:
+            return
+        flags_names = pool_info.get('flags_names', '')
+        flags_set = set(f.strip() for f in flags_names.split(',') if f.strip())
+        if 'supports_omap' in flags_set:
+            return
+        raise OrchestratorError(
+            f'Pool "{pool}" does not support OMAP. '
+            f'Service "{service_name}" requires a pool with OMAP support '
+            f'because it uses OMAP objects for gateway state. '
+            f'Use a replicated pool, or enable OMAP support on the '
+            f'erasure-coded pool with '
+            f'"ceph osd pool set {pool} allow_ec_optimizations true" '
+            f'(requires all OSDs to be running Umbrella or later; '
+            f'Crimson-backed EC pools do not support OMAP).'
+        )
 
     def _add_daemon(self,
                     daemon_type: str,
@@ -4521,6 +4606,7 @@ Then run the following:
             return self._add_host(cast(HostSpec, spec))
 
         if spec.service_type == 'osd':
+            self.osd_service.validate_encryption(cast(DriveGroupSpec, spec))
             # _trigger preview refresh needs to be smart and
             # should only refresh if a change has been detected
             self._trigger_preview_refresh(specs=[cast(DriveGroupSpec, spec)])
@@ -4699,11 +4785,63 @@ Then run the following:
         ha.validate()
         hosts, to_add, to_remove, _ = ha.place()
 
+        to_reconfig: List[str] = []
+        to_redeploy: List[str] = []
+
+        if not spec.unmanaged:
+            staying_hostnames = {h.hostname for h in hosts}
+            remove_names = {d.name() for d in to_remove}
+            current_daemons = self.cache.get_daemons_by_service(spec.service_name())
+            for daemon in current_daemons:
+                if daemon.hostname not in staying_hostnames or daemon.name() in remove_names:
+                    continue
+
+                last_deps, last_config = self.cache.get_daemon_last_config_deps(
+                    daemon.hostname, daemon.name())
+
+                if not last_config:
+                    to_reconfig.append(daemon.name())
+                    continue
+
+                if (hasattr(spec, 'extra_container_args')
+                        and daemon.extra_container_args != spec.extra_container_args):
+                    to_redeploy.append(daemon.name())
+                    continue
+
+                if (hasattr(spec, 'extra_entrypoint_args')
+                        and daemon.extra_entrypoint_args != spec.extra_entrypoint_args):
+                    to_redeploy.append(daemon.name())
+                    continue
+
+                curr_deps = svc.sorted_dependencies(self, spec, daemon.daemon_type)
+                effective_last_deps = last_deps if last_deps is not None else []
+                _step = svc.choose_next_action(
+                    utils.Action.NO_ACTION,
+                    daemon.daemon_type,
+                    spec,
+                    curr_deps=curr_deps,
+                    last_deps=effective_last_deps,
+                    daemon=daemon,
+                )
+                if _step.action == utils.Action.REDEPLOY:
+                    to_redeploy.append(daemon.name())
+                    continue
+                if _step.action == utils.Action.RECONFIG:
+                    to_reconfig.append(daemon.name())
+                    continue
+
+                if _ceph_service_next_action(
+                        None, daemon.daemon_type, daemon.name(), self, last_config) == 'reconfig':
+                    to_reconfig.append(daemon.name())
+                    continue
+
         return {
             'service_name': spec.service_name(),
             'service_type': spec.service_type,
-            'add': [hs.hostname for hs in to_add],
-            'remove': [d.name() for d in to_remove]
+            'add': [f'{spec.service_name()}.{hs.hostname}' for hs in to_add],
+            'remove': [d.name() for d in to_remove],
+            'reconfig': to_reconfig,
+            'redeploy': to_redeploy
         }
 
     @handle_orch_error
@@ -4898,6 +5036,7 @@ Then run the following:
                 'alloy': PlacementSpec(host_pattern='*'),
                 'crash': PlacementSpec(host_pattern='*'),
                 'container': PlacementSpec(count=1),
+                'pushgateway': PlacementSpec(count=1),
                 'snmp-gateway': PlacementSpec(count=1),
                 'mgmt-gateway': PlacementSpec(count=1),
                 'oauth2-proxy': PlacementSpec(count=1),
@@ -4910,6 +5049,9 @@ Then run the following:
                 spec.placement.count < 1:
             raise OrchestratorError('cannot scale %s service below 1' % (
                 spec.service_type))
+
+        if spec.service_type == 'nfs':
+            self._check_nfs_clients_per_pool(cast(NFSServiceSpec, spec))
 
         host_count = len(self.inventory.keys())
         max_count = self.max_count_per_host
@@ -4925,6 +5067,7 @@ Then run the following:
                 NvmeofMetadataPoolHelper(self).create_pool_if_needed()
             try:
                 self._check_pool_exists(nvmeof_spec.pool, nvmeof_spec.service_name())
+                self._check_pool_supports_omap(nvmeof_spec.pool, nvmeof_spec.service_name())
             except OrchestratorError as e:
                 self.log.debug(f"{e}")
                 raise
@@ -5023,6 +5166,37 @@ Then run the following:
     def apply_rbd_mirror(self, spec: ServiceSpec) -> str:
         return self._apply(spec)
 
+    def _check_nfs_clients_per_pool(self, spec: NFSServiceSpec) -> None:
+        """clients_per_pool may be enabled or grown, never shrunk or removed.
+
+        Growing a pool only adds CephX users, so the exports keep working
+        through it. Shrinking one would have to retire users that a running
+        Ganesha still holds handles for, so it stays a recreate.
+        """
+        name = spec.service_name()
+        if name not in self.spec_store:
+            return
+        existing_desc = self.spec_store[name]
+        if existing_desc.deleted:
+            # The cluster is on its way out, so this is a re-creation rather
+            # than a change: the new value wins.
+            return
+        existing = existing_desc.spec
+        old_n = getattr(existing, 'clients_per_pool', None)
+        new_n = getattr(spec, 'clients_per_pool', None)
+        if new_n is None:
+            # An apply that stays silent about the pool leaves it as it is
+            # rather than turning it off.
+            spec.clients_per_pool = old_n
+            return
+        if old_n is not None and new_n < old_n:
+            raise OrchestratorError(
+                f"clients_per_pool cannot be lowered from {old_n} to {new_n}. "
+                "It can be set on an NFS cluster that does not use a CephFS "
+                "client pool yet, or raised on one that does, but lowering it "
+                "requires deleting the cluster and creating a new one."
+            )
+
     @handle_orch_error
     def apply_nfs(self, spec: ServiceSpec) -> str:
         return self._apply(spec)
@@ -5045,6 +5219,10 @@ Then run the following:
 
     @handle_orch_error
     def apply_alloy(self, spec: ServiceSpec) -> str:
+        return self._apply(spec)
+
+    @handle_orch_error
+    def apply_pushgateway(self, spec: ServiceSpec) -> str:
         return self._apply(spec)
 
     @handle_orch_error
@@ -5124,8 +5302,8 @@ Then run the following:
             'up_to_date': list(),
             'non_ceph_image_daemons': list()
         }
-        for host, dm in self.cache.daemons.items():
-            for name, dd in dm.items():
+        for host, dm in list(self.cache.daemons.items()):
+            for name, dd in list(dm.items()):
                 # check if the container digest for the digest we're checking upgrades for matches
                 # the container digests for the daemon if "use_repo_digest" setting is true
                 # or that the image name matches the daemon's image name if "use_repo_digest"
@@ -5451,7 +5629,8 @@ Then run the following:
     @handle_orch_error
     def set_osd_spec(self, service_name: str, osd_ids: List[str]) -> str:
         """
-        Update unit.meta file for osd with service name
+        Update unit.meta, BlueStore bdev label and filesystem osdspec_affinity
+        for the given OSDs so that `ceph osd metadata` reflects the new spec.
         """
         if service_name not in self.spec_store:
             raise OrchestratorError(f"Cannot find service '{service_name}' in the inventory. "
@@ -5618,8 +5797,15 @@ Then run the following:
 
         daemons: List[orchestrator.DaemonDescription] = self.cache.get_daemons_by_host(hostname)
 
-        osds_to_remove = [d.daemon_id for d in daemons if d.daemon_type == 'osd']
-        self.remove_osds(osds_to_remove, zap=zap_osd_devices)
+        osd_daemons = [d for d in daemons if d.daemon_type == 'osd']
+        error_osds = [d.daemon_id for d in osd_daemons
+                      if d.status == DaemonDescriptionStatus.error]
+        other_osds = [d.daemon_id for d in osd_daemons
+                      if d.status != DaemonDescriptionStatus.error]
+        if error_osds:
+            self.remove_osds(error_osds, zap=zap_osd_devices, force=True)
+        if other_osds or not error_osds:
+            self.remove_osds(other_osds, zap=zap_osd_devices)
 
         daemons_table = ""
         daemons_table += "{:<20} {:<15}\n".format("type", "id")
@@ -5644,3 +5830,20 @@ Then run the following:
     def trigger_connect_dashboard_rgw(self) -> None:
         self.need_connect_dashboard_rgw = True
         self.event.set()
+
+    @CephadmCLICommand.Read('cephadm get-cluster-version-history')
+    def do_get_cluster_version_history(self, show_config: Optional[bool] = False) -> HandleCommandResult:
+        '''
+        Shows all previous and current cluster versions ordered chronologically
+        '''
+        out = self.version_tracker.get_cluster_version_history(show_config)
+        return HandleCommandResult(stdout=out)
+
+    @CephadmCLICommand.Write('cephadm remove-cluster-version-history')
+    def do_remove_cluster_version_history(self, all: Optional[bool] = False, before: Optional[str] = None, after: Optional[str] = None) -> HandleCommandResult:
+        '''
+        Delete cluster versions stored in history
+        '''
+        err, msg = self.version_tracker.remove_cluster_version_history(all, before, after)
+        kwargs = {'stderr': msg} if err else {'stdout': msg}
+        return HandleCommandResult(retval=err, **kwargs)

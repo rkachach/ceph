@@ -153,6 +153,34 @@ class NFSService(CephService):
 
         assert self.TYPE == spec.service_type
         create_ganesha_pool(self.mgr)
+        self._reconcile_client_pool(spec)
+
+    def _reconcile_client_pool(self, spec: NFSServiceSpec) -> None:
+        """Have the nfs module size the CephFS client pool to the spec.
+
+        Pool users are normally provisioned by the first cmount_path=/ export
+        of a filesystem. A cluster that enables or raises clients_per_pool
+        when those exports already exist has no such trigger, so the pools are
+        topped up from here instead.
+
+        config() runs once per apply, ahead of every path that can write a
+        ganesha.conf, so raising here keeps clients_per_pool out of a config
+        the CEPH_USERS object cannot back.
+        """
+        clients_per_pool = spec.clients_per_pool
+        if not clients_per_pool or not spec.service_id:
+            return
+        service_name = spec.service_name()
+        try:
+            created = self.mgr.remote('nfs', 'reconcile_client_pool',
+                                      spec.service_id, clients_per_pool)
+        except Exception as e:
+            raise OrchestratorError(
+                f'Cannot size the CephFS client pool of {service_name} to '
+                f'{clients_per_pool}: {e}') from e
+        if created:
+            logger.info('Added CephFS client pool users to %s: %s',
+                        service_name, created)
 
     def _get_grpc_certs(self, spec: NFSServiceSpec,
                         daemon_spec: CephadmDaemonDeploySpec) -> Tuple[str, str, str, str, str]:
@@ -319,6 +347,27 @@ class NFSService(CephService):
         # choose_next_action() ignores False/None in the symmetric diff, so
         # False <-> None transitions do not trigger reconfig or redeploy.
 
+        # Placement-derived ceph_nodes: sorted hostnames of all placement hosts.
+        # When placement changes the hostname list changes, deps diverge, and
+        # choose_next_action() triggers a SIGHUP-based reconfig so every
+        # existing NFS daemon receives an updated CEPH_NODES_LIST without
+        # a full redeploy.
+        try:
+            hosts = get_placement_hosts(
+                spec,
+                mgr.cache.get_schedulable_hosts(),
+                mgr.cache.get_draining_hosts(),
+            )
+        except OrchestratorError:
+            hosts = []
+        ceph_node_hostnames = sorted(
+            h.hostname for h in hosts
+        )
+        deps.append(f'ceph_nodes:{",".join(ceph_node_hostnames)}')
+
+        # Metrics related
+        if nfs_spec.enable_nfs_metrics:
+            deps.append(f'enable_nfs_metrics: {nfs_spec.enable_nfs_metrics}')
         # RDMA related
         if nfs_spec.enable_rdma:
             deps.append(f'enable_rdma: {nfs_spec.enable_rdma}')
@@ -366,6 +415,13 @@ class NFSService(CephService):
                 val = getattr(nfs_spec, field, None)
                 if val:
                     deps.append(f'{field}: {hashlib.sha256(val.encode()).hexdigest()[:8]}')
+        if nfs_spec.mem_stats_disable:
+            deps.append(f'mem_stats_disable: {nfs_spec.mem_stats_disable}')
+
+        # CephFS client pool: the size reaches Ganesha through ganesha.conf,
+        # so a pool that is enabled or grown has to reconfigure the daemons.
+        if nfs_spec.clients_per_pool is not None:
+            deps.append(f'clients_per_pool: {nfs_spec.clients_per_pool}')
 
         parent_deps = super().get_dependencies(mgr, spec, daemon_type)
         return sorted(deps + parent_deps)
@@ -381,6 +437,69 @@ class NFSService(CephService):
         if spec.cephfs_client_log_dir:
             return spec.cephfs_client_log_dir
         return f'/var/log/ceph/{self.mgr._cluster_fsid}'
+
+    def _validate_rdma_support(self, host: str, bind_addr: str) -> None:
+        """Check that host can serve NFS over RDMA on bind_addr.
+
+        Raises OrchestratorError if it cannot, and warns if RDMA traffic on
+        bind_addr is only partly covered by RDMA-capable devices.
+        """
+        from cephadm.serve import CephadmServe
+
+        # During a cluster upgrade, prepare_create run on the asyncio
+        # event-loop thread; a nested wait_async(cephadm list-rdma) there would
+        # block the loop. Skip the check while upgrade_state is set.
+        if self.mgr.upgrade.upgrade_state is not None:
+            self.mgr.log.info('NFS: RDMA list-rdma skipped (cluster upgrade in progress)')
+            return
+
+        rdma_devices = self.mgr.wait_async(
+            CephadmServe(self.mgr).get_rdma_devices(host)
+        )
+        if not rdma_devices:
+            raise OrchestratorError(
+                f'NFS RDMA is enabled but host {host} has no RDMA devices. '
+                "Run 'cephadm list-rdma' on the host to verify RDMA is available."
+            )
+        if not bind_addr:
+            return
+
+        bind_ip = bind_addr.split('/')[0]
+        iface = self.mgr.cache.get_interface_for_ip(host, bind_ip)
+        rdma_netdevs = {d.get('netdev', '') for d in rdma_devices}
+        if not iface or iface in rdma_netdevs:
+            return
+
+        # the IP may sit on a bond, in which case the RDMA netdev is one of the
+        # bond's member devices, not the bond itself
+        members = self.mgr.get_bond_members(host, iface)
+        if not members:
+            raise OrchestratorError(
+                f'NFS RDMA is enabled with bind address {bind_addr} on host {host}, '
+                f'but interface {iface} (for this IP) is not RDMA-capable. '
+                f'RDMA netdevs on host: {sorted(rdma_netdevs)}. '
+                "Use an IP on an RDMA-capable interface or run 'rdma link show' on the host."
+            )
+
+        rdma_members = members & rdma_netdevs
+        if not rdma_members:
+            raise OrchestratorError(
+                f'NFS RDMA is enabled with bind address {bind_addr} on host {host}, '
+                f'but no member device of bond {iface} (for this IP) is RDMA-capable. '
+                f'Members of {iface}: {sorted(members)}. '
+                f'RDMA netdevs on host: {sorted(rdma_netdevs)}. '
+                "Use an IP on an RDMA-capable interface or run 'rdma link show' on the host."
+            )
+
+        if rdma_members != members:
+            logger.warning(
+                'NFS RDMA is enabled with bind address %s on host %s, but only '
+                'some member devices of bond %s are RDMA-capable: %s of %s. '
+                'RDMA traffic may fail when it is sent over a member that is not '
+                'RDMA-capable.',
+                bind_addr, host, iface,
+                sorted(rdma_members), sorted(members),
+            )
 
     def generate_config(self, daemon_spec: CephadmDaemonDeploySpec) -> Tuple[Dict[str, Any], List[str]]:
         assert self.TYPE == daemon_spec.daemon_type
@@ -405,7 +524,11 @@ class NFSService(CephService):
         self.run_grace_tool(spec, 'add', nodeid)
 
         port = daemon_spec.ports[0] if daemon_spec.ports else 2049
-        monitoring_ip, monitoring_port = self.get_monitoring_details(daemon_spec.service_name, host, daemon_spec)
+        monitoring_ip: Optional[str] = None
+        monitoring_port: Optional[int] = None
+        if spec.enable_nfs_metrics:
+            monitoring_ip, monitoring_port = self.get_monitoring_details(
+                daemon_spec.service_name, host, daemon_spec)
 
         # create the RGW keyring
         rgw_user = f'{daemon_type}.{daemon_id}-rgw'
@@ -429,34 +552,9 @@ class NFSService(CephService):
             logger.debug("using haproxy bind address: %r", bind_addr)
 
         if spec.enable_rdma:
-            from cephadm.serve import CephadmServe
-            # During a cluster upgrade, prepare_create run on the asyncio
-            # event-loop thread; a nested wait_async(cephadm list-rdma) there would
-            # block the loop. Skip the check while upgrade_state is set.
-            if self.mgr.upgrade.upgrade_state is not None:
-                self.mgr.log.info('NFS: RDMA list-rdma skipped (cluster upgrade in progress)')
-            else:
-                rdma_devices = self.mgr.wait_async(
-                    CephadmServe(self.mgr).get_rdma_devices(host)
-                )
-                if not rdma_devices:
-                    raise OrchestratorError(
-                        f'NFS RDMA is enabled but host {host} has no RDMA devices. '
-                        "Run 'cephadm list-rdma' on the host to verify RDMA is available."
-                    )
-                if bind_addr:
-                    bind_ip = bind_addr.split('/')[0]
-                    iface = self.mgr.cache.get_interface_for_ip(host, bind_ip)
-                    rdma_netdevs = {d.get('netdev', '') for d in rdma_devices}
-                    if iface and iface not in rdma_netdevs:
-                        raise OrchestratorError(
-                            f'NFS RDMA is enabled with bind address {bind_addr} on host {host}, '
-                            f'but interface {iface} (for this IP) is not RDMA-capable. '
-                            f'RDMA netdevs on host: {sorted(rdma_netdevs)}. '
-                            "Use an IP on an RDMA-capable interface or run 'rdma link show' on the host."
-                        )
+            self._validate_rdma_support(host, bind_addr)
 
-        if monitoring_ip:
+        if spec.enable_nfs_metrics and monitoring_ip:
             daemon_spec.port_ips.update({str(monitoring_port): monitoring_ip})
 
         ceph_nodes = []
@@ -519,6 +617,7 @@ class NFSService(CephService):
                 "tls_debug": spec.tls_debug,
                 "ceph_nodes": ceph_nodes,
                 "protocols": "3, 4" if spec.enable_nfsv3 else "4",
+                "enable_nfs_metrics": spec.enable_nfs_metrics,
                 "use_old_nodeid": False if nodeid.isdigit() else True,
                 "enable_virtual_server": str(spec.enable_virtual_server).lower(),
                 "kmip_addrs": spec.kmip_host_list if add_kmip_block else None,
@@ -533,6 +632,9 @@ class NFSService(CephService):
                     with_units_to_int(str(spec.client_object_cache_max_dirty))
                     if spec.client_object_cache_max_dirty is not None else None
                 ),
+                "mem_stats_disable": spec.mem_stats_disable,
+                "ceph_nodeid": daemon_id,
+                "clients_per_pool": spec.clients_per_pool,
             }
             if spec.enable_haproxy_protocol:
                 context["haproxy_hosts"] = self._haproxy_hosts()
@@ -959,6 +1061,22 @@ class NFSService(CephService):
             curr_deps,
             sym_diff,
         )
+        # Placement-only change (ceph_nodes): push updated ganesha.conf
+        # and signal ganesha.nfsd to reload via SIGHUP instead of a full
+        # container restart or redeploy.
+        only_ceph_nodes_updated = all(
+            s.startswith('ceph_nodes:') for s in sym_diff
+        )
+        if only_ceph_nodes_updated:
+            logger.info(
+                'Reconfigure NFS with SIGHUP due to ceph_nodes change (%s)',
+                spec.service_name() if spec else daemon_type,
+            )
+            return utils.NextDaemonStep(
+                utils.Action.RECONFIG,
+                skip_restart_for_reconfig=True,
+                send_signal_to_daemon='SIGHUP',
+            )
         action = utils.Action.RECONFIG
         # check what has changed, based on that decide action
         only_kmip_updated = all(s.startswith('kmip') for s in sym_diff)

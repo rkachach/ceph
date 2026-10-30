@@ -88,7 +88,11 @@ class MgmtGatewayService(CephadmService):
             for d in mgr.cache.get_daemons_by_service(service)
         ]
         parent_deps = super().get_dependencies(mgr, spec, daemon_type)
-        return sorted(deps + parent_deps)
+        # paver_endpoint is part of the rendered nginx config — track it as a
+        # dependency so cephadm triggers a reconfig when the value changes.
+        paver_endpoint = getattr(spec, 'paver_endpoint', None) if spec is not None else None
+        paver_deps = [f'paver_endpoint: {paver_endpoint}'] if paver_endpoint else []
+        return sorted(deps + parent_deps + paver_deps)
 
     def generate_config(self, daemon_spec: CephadmDaemonDeploySpec) -> Tuple[Dict[str, Any], List[str]]:
         assert self.TYPE == daemon_spec.daemon_type
@@ -112,7 +116,8 @@ class MgmtGatewayService(CephadmService):
             'alertmanager_endpoints': alertmanager_endpoints,
             'grafana_endpoints': grafana_endpoints,
             'oauth2_proxy_endpoints': oauth2_proxy_endpoints,
-            'service_discovery_endpoints': service_discovery_endpoints
+            'service_discovery_endpoints': service_discovery_endpoints,
+            'paver_endpoint': svc_spec.paver_endpoint,
         }
         server_context = {
             'spec': svc_spec,
@@ -127,6 +132,7 @@ class MgmtGatewayService(CephadmService):
             'grafana_endpoints': grafana_endpoints,
             'service_discovery_endpoints': service_discovery_endpoints,
             'enable_oauth2_proxy': bool(oauth2_proxy_endpoints),
+            'paver_endpoint': svc_spec.paver_endpoint,
         }
 
         ip = self.get_mgmt_gw_ip(svc_spec, daemon_spec)

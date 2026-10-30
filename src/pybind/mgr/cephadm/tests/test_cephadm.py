@@ -38,6 +38,7 @@ from ceph.deployment.inventory import Devices, Device
 from ceph.utils import datetime_to_str, datetime_now, str_to_datetime
 from orchestrator import DaemonDescription, InventoryHost, \
     HostSpec, OrchestratorError, DaemonDescriptionStatus, OrchestratorEvent
+from mgr_module import MonCommandFailed
 from tests import mock
 from .fixtures import wait, _run_cephadm, match_glob, with_host, \
     with_cephadm_module, with_service, make_daemons_running, async_side_effect
@@ -1305,6 +1306,62 @@ class TestCephadm(object):
         _mon_cmd.return_value = (1, "", "fail_msg")
         with pytest.raises(OrchestratorError):
             OsdIdClaims(cephadm_module)
+
+    @mock.patch("cephadm.serve.CephadmServe._run_cephadm")
+    @pytest.mark.parametrize('method,encrypted,tpm2', [
+        ('raw', False, False),
+        ('raw', True, True),
+        ('lvm', True, False),
+        (None, True, False),
+    ])
+    def test_apply_osd_encryption(
+        self, _run_cephadm, cephadm_module, method, encrypted, tpm2
+    ):
+        _run_cephadm.side_effect = async_side_effect(('{}', '', 0))
+        spec = DriveGroupSpec(
+            service_id='encrypted',
+            placement=PlacementSpec(host_pattern='*'),
+            data_devices=DeviceSelection(all=True),
+            method=method, encrypted=encrypted, tpm2=tpm2,
+        )
+        with with_host(cephadm_module, 'test'):
+            _run_cephadm.reset_mock()
+            assert wait(cephadm_module, cephadm_module.apply([spec])) == [
+                'Scheduled osd.encrypted update...']
+            assert cephadm_module.spec_store['osd.encrypted'].spec == spec
+            _run_cephadm.assert_not_called()
+
+    @mock.patch("cephadm.serve.CephadmServe._run_cephadm")
+    @pytest.mark.parametrize('operation', ['apply', 'create_osds', 'create_from_spec'])
+    def test_reject_raw_encryption_without_tpm2(
+        self, _run_cephadm, cephadm_module, operation
+    ):
+        _run_cephadm.side_effect = async_side_effect(('{}', '', 0))
+        spec = DriveGroupSpec(
+            service_id='encrypted',
+            placement=PlacementSpec(host_pattern='*'),
+            data_devices=DeviceSelection(all=True),
+            method='raw', encrypted=True,
+        )
+        expected_error = (
+            'Raw encrypted OSD deployment through cephadm requires tpm2: true. '
+            'Use method: lvm for encryption without TPM2.')
+        with with_host(cephadm_module, 'test'):
+            _run_cephadm.reset_mock()
+            with mock.patch.object(cephadm_module, '_trigger_preview_refresh') as preview:
+                with pytest.raises(OrchestratorError) as error:
+                    if operation == 'apply':
+                        wait(cephadm_module, cephadm_module.apply(
+                            [spec], continue_on_error=False))
+                    elif operation == 'create_osds':
+                        wait(cephadm_module, cephadm_module.create_osds(spec))
+                    else:
+                        cephadm_module.osd_service.create_from_spec(spec)
+                assert str(error.value) == expected_error
+                preview.assert_not_called()
+            assert 'osd.encrypted' not in cephadm_module.spec_store
+            assert 'osd.default' not in cephadm_module.spec_store
+            _run_cephadm.assert_not_called()
 
     @mock.patch("cephadm.serve.CephadmServe._run_cephadm")
     def test_apply_osd_save(self, _run_cephadm, cephadm_module: CephadmOrchestrator):
@@ -2931,6 +2988,18 @@ Traceback (most recent call last):
             with with_host(cephadm_module, 'test2', refresh_hosts=False, rm_with_force=False):
                 cephadm_module.inventory.add_label('test2', SpecialHostLabels.ADMIN)
 
+    @mock.patch("cephadm.serve.CephadmServe._run_cephadm", _run_cephadm('[]'))
+    def test_remove_host_crush_leftover_osds(self, cephadm_module: CephadmOrchestrator):
+        with with_host(cephadm_module, 'test', refresh_hosts=False, rm_with_force=True):
+            with mock.patch.object(
+                    cephadm_module, 'check_mon_command',
+                    side_effect=MonCommandFailed(
+                        'osd crush remove failed: (39) Directory not empty retval: -39')):
+                out = wait(cephadm_module, cephadm_module.remove_host(
+                    'test', force=True, rm_crush_entry=True))
+            assert 'OSDs may still be present' in out
+            assert 'ceph orch host drain test' in out
+
     @pytest.mark.parametrize("facts, settings, expected_value",
                              [
                                  # All options are available on all hosts
@@ -3148,6 +3217,23 @@ Traceback (most recent call last):
         with pytest.raises(OrchestratorError, match=r"Cannot find host 'host1' in the inventory."):
             cephadm_module.drain_host('host1', force=True, zap_osd_devices=True)
             _rm_osds.assert_called_with([], zap=True)
+
+    @mock.patch("cephadm.serve.CephadmServe._run_cephadm", _run_cephadm('[]'))
+    @mock.patch("cephadm.CephadmOrchestrator.remove_osds")
+    @mock.patch("cephadm.CephadmOrchestrator.add_host_label", lambda *a, **kw: None)
+    def test_host_drain_error_osds(self, _rm_osds, cephadm_module):
+        error_dd = DaemonDescription(
+            daemon_type='osd', daemon_id='0', hostname='test',
+            status=DaemonDescriptionStatus.error)
+        running_dd = DaemonDescription(
+            daemon_type='osd', daemon_id='1', hostname='test',
+            status=DaemonDescriptionStatus.running)
+        with with_host(cephadm_module, 'test', refresh_hosts=False, rm_with_force=True):
+            with mock.patch.object(cephadm_module.cache, 'get_daemons_by_host',
+                                   return_value=[error_dd, running_dd]):
+                cephadm_module.drain_host('test', force=True, zap_osd_devices=True)
+            _rm_osds.assert_any_call(['0'], zap=True, force=True)
+            _rm_osds.assert_any_call(['1'], zap=True)
 
     @mock.patch("cephadm.serve.CephadmServe._run_cephadm", _run_cephadm('[]'))
     @mock.patch("cephadm.CephadmOrchestrator.stop_remove_osds")
@@ -3511,3 +3597,427 @@ class TestCephadmLogDestination:
                 f'cephadm should be called with --log-dest={dest!r} '
                 f'when cephadm_log_destination is {log_destination!r}'
             )
+
+
+class TestCephadmPlanReconfigRedeploy:
+    """Test reconfig and redeploy prediction in cephadm
+    _plan().
+    """
+    @mock.patch("cephadm.serve.CephadmServe._run_cephadm", _run_cephadm('[]'))
+    def test_plan_reconfig_when_no_last_config(self, cephadm_module: CephadmOrchestrator):
+        with with_host(cephadm_module, 'host1'):
+            spec = ServiceSpec(
+                service_type='crash',
+                placement=PlacementSpec(hosts=['host1'], count=1),
+            )
+            with with_service(cephadm_module, spec):
+                daemons = cephadm_module.cache.get_daemons_by_service('crash')
+                assert daemons, 'expected at least one crash daemon'
+                daemon = daemons[0]
+
+                host = daemon.hostname
+                cephadm_module.cache.daemon_config_deps.get(host, {}).pop(daemon.name(), None)
+
+                result = cephadm_module._plan(spec)
+
+                assert result['reconfig'] == [daemon.name()]
+                assert result['redeploy'] == []
+
+    @mock.patch("cephadm.serve.CephadmServe._run_cephadm", _run_cephadm('[]'))
+    def test_plan_redeploy_on_extra_container_args_change(self, cephadm_module: CephadmOrchestrator):
+        from ceph.utils import datetime_now
+
+        with with_host(cephadm_module, 'host1'):
+            deploy_spec = ServiceSpec(
+                service_type='crash',
+                placement=PlacementSpec(hosts=['host1'], count=1),
+            )
+            with with_service(cephadm_module, deploy_spec):
+                daemons = cephadm_module.cache.get_daemons_by_service('crash')
+                assert daemons
+                daemon = daemons[0]
+                host = daemon.hostname
+
+                cephadm_module.cache.update_daemon_config_deps(
+                    host, daemon.name(), [], datetime_now()
+                )
+
+                preview_spec = ServiceSpec(
+                    service_type='crash',
+                    placement=PlacementSpec(hosts=['host1'], count=1),
+                    extra_container_args=['--cpus=2'],
+                )
+                assert daemon.extra_container_args is None
+
+                result = cephadm_module._plan(preview_spec)
+
+                assert result['redeploy'] == [daemon.name()]
+                assert result['reconfig'] == []
+
+    @mock.patch("cephadm.serve.CephadmServe._run_cephadm", _run_cephadm('[]'))
+    def test_plan_redeploy_on_extra_entrypoint_args_change(self, cephadm_module: CephadmOrchestrator):
+        from ceph.utils import datetime_now
+
+        with with_host(cephadm_module, 'host1'):
+            deploy_spec = ServiceSpec(
+                service_type='crash',
+                placement=PlacementSpec(hosts=['host1'], count=1),
+            )
+            with with_service(cephadm_module, deploy_spec):
+                daemons = cephadm_module.cache.get_daemons_by_service('crash')
+                assert daemons
+                daemon = daemons[0]
+                host = daemon.hostname
+
+                cephadm_module.cache.update_daemon_config_deps(
+                    host, daemon.name(), [], datetime_now()
+                )
+
+                preview_spec = ServiceSpec(
+                    service_type='crash',
+                    placement=PlacementSpec(hosts=['host1'], count=1),
+                    extra_entrypoint_args=['--log-level=debug'],
+                )
+                assert daemon.extra_container_args is None
+                assert daemon.extra_entrypoint_args is None
+
+                result = cephadm_module._plan(preview_spec)
+
+                assert result['redeploy'] == [daemon.name()]
+                assert result['reconfig'] == []
+
+    @mock.patch("cephadm.serve.CephadmServe._run_cephadm", _run_cephadm('[]'))
+    def test_plan_reconfig_on_deps_fingerprint_change(self, cephadm_module: CephadmOrchestrator):
+        from ceph.utils import datetime_now
+        from cephadm.services.service_registry import service_registry
+        from cephadm import utils as ceph_utils
+
+        with with_host(cephadm_module, 'host1'):
+            spec = ServiceSpec(
+                service_type='crash',
+                placement=PlacementSpec(hosts=['host1'], count=1),
+            )
+            with with_service(cephadm_module, spec):
+                daemons = cephadm_module.cache.get_daemons_by_service('crash')
+                assert daemons
+                daemon = daemons[0]
+                host = daemon.hostname
+
+                cephadm_module.cache.update_daemon_config_deps(
+                    host, daemon.name(), [], datetime_now()
+                )
+                daemon.extra_container_args = None
+                spec.extra_container_args = None
+                daemon.extra_entrypoint_args = None
+                spec.extra_entrypoint_args = None
+
+                svc = service_registry.get_service(spec.service_type)
+                with mock.patch.object(
+                    type(svc),
+                    'choose_next_action',
+                    return_value=ceph_utils.NextDaemonStep(ceph_utils.Action.RECONFIG),
+                ):
+                    result = cephadm_module._plan(spec)
+
+                assert result['reconfig'] == [daemon.name()]
+                assert result['redeploy'] == []
+
+    @mock.patch("cephadm.serve.CephadmServe._run_cephadm", _run_cephadm('[]'))
+    def test_plan_redeploy_on_deps_fingerprint_change(self, cephadm_module: CephadmOrchestrator):
+        from ceph.utils import datetime_now
+        from cephadm.services.service_registry import service_registry
+        from cephadm import utils as ceph_utils
+
+        with with_host(cephadm_module, 'host1'):
+            spec = ServiceSpec(
+                service_type='crash',
+                placement=PlacementSpec(hosts=['host1'], count=1),
+            )
+            with with_service(cephadm_module, spec):
+                daemons = cephadm_module.cache.get_daemons_by_service('crash')
+                assert daemons
+                daemon = daemons[0]
+                host = daemon.hostname
+
+                cephadm_module.cache.update_daemon_config_deps(
+                    host, daemon.name(), [], datetime_now()
+                )
+                daemon.extra_container_args = None
+                spec.extra_container_args = None
+                daemon.extra_entrypoint_args = None
+                spec.extra_entrypoint_args = None
+
+                svc = service_registry.get_service(spec.service_type)
+                with mock.patch.object(
+                    type(svc),
+                    'choose_next_action',
+                    return_value=ceph_utils.NextDaemonStep(ceph_utils.Action.REDEPLOY),
+                ):
+                    result = cephadm_module._plan(spec)
+
+                assert result['redeploy'] == [daemon.name()]
+                assert result['reconfig'] == []
+
+    @mock.patch("cephadm.serve.CephadmServe._run_cephadm", _run_cephadm('[]'))
+    def test_plan_reconfig_on_monmap_update(self, cephadm_module: CephadmOrchestrator):
+        from ceph.utils import datetime_now, str_to_datetime
+        from cephadm.services.service_registry import service_registry
+        from cephadm import utils as ceph_utils
+
+        with with_host(cephadm_module, 'host1'):
+            cephadm_module.cache.update_host_networks(
+                'host1',
+                {'127.0.0.0/8': {'lo': ['127.0.0.1']}},
+            )
+            cephadm_module.check_mon_command({
+                'prefix': 'config set',
+                'who': 'mon',
+                'name': 'public_network',
+                'value': '127.0.0.0/8',
+            })
+            spec = ServiceSpec(
+                service_type='mon',
+                placement=PlacementSpec(hosts=['host1'], count=1),
+            )
+            with with_service(cephadm_module, spec, CephadmOrchestrator.apply_mon, 'host1'):
+                daemons = cephadm_module.cache.get_daemons_by_service('mon')
+                assert daemons
+                daemon = daemons[0]
+                host = daemon.hostname
+
+                past = str_to_datetime('2000-01-01T00:00:00.000000Z')
+                cephadm_module.cache.update_daemon_config_deps(
+                    host, daemon.name(), [], past
+                )
+                daemon.extra_container_args = None
+                spec.extra_container_args = None
+                daemon.extra_entrypoint_args = None
+                spec.extra_entrypoint_args = None
+
+                svc = service_registry.get_service('mon')
+                with mock.patch.object(
+                    type(svc),
+                    'choose_next_action',
+                    return_value=ceph_utils.NextDaemonStep(ceph_utils.Action.NO_ACTION),
+                ):
+                    cephadm_module.last_monmap = datetime_now()
+                    result = cephadm_module._plan(spec)
+
+                assert result['reconfig'] == [daemon.name()]
+                assert result['redeploy'] == []
+
+    @mock.patch("cephadm.serve.CephadmServe._run_cephadm", _run_cephadm('[]'))
+    def test_plan_reconfig_on_extra_ceph_conf_update(self, cephadm_module: CephadmOrchestrator):
+        from ceph.utils import datetime_now, str_to_datetime
+        from cephadm.services.service_registry import service_registry
+        from cephadm import utils as ceph_utils
+        from cephadm.module import CephadmOrchestrator as _Mod
+
+        with with_host(cephadm_module, 'host1'):
+            cephadm_module.cache.update_host_networks(
+                'host1',
+                {'127.0.0.0/8': {'lo': ['127.0.0.1']}},
+            )
+            cephadm_module.check_mon_command({
+                'prefix': 'config set',
+                'who': 'mon',
+                'name': 'public_network',
+                'value': '127.0.0.0/8',
+            })
+            spec = ServiceSpec(
+                service_type='mon',
+                placement=PlacementSpec(hosts=['host1'], count=1),
+            )
+            with with_service(cephadm_module, spec, CephadmOrchestrator.apply_mon, 'host1'):
+                daemons = cephadm_module.cache.get_daemons_by_service('mon')
+                assert daemons
+                daemon = daemons[0]
+                host = daemon.hostname
+
+                past = str_to_datetime('2000-01-01T00:00:00.000000Z')
+                cephadm_module.cache.update_daemon_config_deps(
+                    host, daemon.name(), [], past
+                )
+                daemon.extra_container_args = None
+                spec.extra_container_args = None
+                daemon.extra_entrypoint_args = None
+                spec.extra_entrypoint_args = None
+                cephadm_module.last_monmap = None
+
+                svc = service_registry.get_service('mon')
+                with mock.patch.object(
+                    type(svc),
+                    'choose_next_action',
+                    return_value=ceph_utils.NextDaemonStep(ceph_utils.Action.NO_ACTION),
+                ):
+                    with mock.patch.object(
+                        _Mod,
+                        'extra_ceph_conf_is_newer',
+                        return_value=True,
+                    ):
+                        result = cephadm_module._plan(spec)
+
+                assert result['reconfig'] == [daemon.name()]
+                assert result['redeploy'] == []
+
+    @mock.patch("cephadm.serve.CephadmServe._run_cephadm", _run_cephadm('[]'))
+    def test_plan_no_action_when_nothing_changed(self, cephadm_module: CephadmOrchestrator):
+        from ceph.utils import datetime_now
+        from cephadm.services.service_registry import service_registry
+        from cephadm import utils as ceph_utils
+
+        with with_host(cephadm_module, 'host1'):
+            spec = ServiceSpec(
+                service_type='crash',
+                placement=PlacementSpec(hosts=['host1'], count=1),
+            )
+            with with_service(cephadm_module, spec):
+                daemons = cephadm_module.cache.get_daemons_by_service('crash')
+                assert daemons
+                daemon = daemons[0]
+                host = daemon.hostname
+
+                cephadm_module.cache.update_daemon_config_deps(
+                    host, daemon.name(), [], datetime_now()
+                )
+                daemon.extra_container_args = None
+                spec.extra_container_args = None
+                daemon.extra_entrypoint_args = None
+                spec.extra_entrypoint_args = None
+                cephadm_module.last_monmap = None
+
+                svc = service_registry.get_service(spec.service_type)
+                with mock.patch.object(
+                    type(svc),
+                    'choose_next_action',
+                    return_value=ceph_utils.NextDaemonStep(ceph_utils.Action.NO_ACTION),
+                ):
+                    result = cephadm_module._plan(spec)
+
+                assert result['reconfig'] == []
+                assert result['redeploy'] == []
+
+    @mock.patch("cephadm.serve.CephadmServe._run_cephadm", _run_cephadm('[]'))
+    def test_plan_skips_staying_daemons_for_unmanaged_spec(self, cephadm_module: CephadmOrchestrator):
+        with with_host(cephadm_module, 'host1'):
+            spec = ServiceSpec(
+                service_type='crash',
+                placement=PlacementSpec(hosts=['host1'], count=1),
+                unmanaged=True,
+            )
+            wait(cephadm_module, cephadm_module.apply([spec]))
+
+            result = cephadm_module._plan(spec)
+
+            assert result['reconfig'] == []
+            assert result['redeploy'] == []
+
+    @mock.patch("cephadm.serve.CephadmServe._run_cephadm", _run_cephadm('[]'))
+    def test_plan_return_dict_always_has_reconfig_redeploy_keys(self, cephadm_module: CephadmOrchestrator):
+        with with_host(cephadm_module, 'host1'):
+            spec = ServiceSpec(
+                service_type='crash',
+                placement=PlacementSpec(hosts=['host1'], count=1),
+            )
+            result = cephadm_module._plan(spec)
+
+            assert 'reconfig' in result
+            assert 'redeploy' in result
+            assert isinstance(result['reconfig'], list)
+            assert isinstance(result['redeploy'], list)
+
+    @mock.patch("cephadm.serve.CephadmServe._run_cephadm", _run_cephadm('[]'))
+    def test_plan_monmap_change_skipped_during_upgrade(self, cephadm_module: CephadmOrchestrator):
+        from cephadm.upgrade import UpgradeState
+        from cephadm import utils as ceph_utils
+        from cephadm.services.service_registry import service_registry as _sr
+
+        with with_host(cephadm_module, 'host1'):
+            cephadm_module.check_mon_command({
+                'prefix': 'config set', 'who': 'mon',
+                'name': 'public_network', 'value': '127.0.0.0/8',
+            })
+            cephadm_module.cache.update_host_networks(
+                'host1', {'127.0.0.0/8': ['127.0.0.1']})
+            spec = ServiceSpec(
+                service_type='mon',
+                placement=PlacementSpec(hosts=['host1'], count=1),
+            )
+            with with_service(cephadm_module, spec, CephadmOrchestrator.apply_mon, 'host1'):
+                daemons = cephadm_module.cache.get_daemons_by_service('mon')
+                assert daemons
+                daemon = daemons[0]
+                host = daemon.hostname
+
+                past = str_to_datetime('2000-01-01T00:00:00.000000Z')
+                cephadm_module.cache.update_daemon_config_deps(
+                    host, daemon.name(), [], past
+                )
+                daemon.extra_container_args = None
+                spec.extra_container_args = None
+                daemon.extra_entrypoint_args = None
+                spec.extra_entrypoint_args = None
+
+                svc = _sr.get_service('mon')
+                with mock.patch.object(
+                    type(svc),
+                    'choose_next_action',
+                    return_value=ceph_utils.NextDaemonStep(ceph_utils.Action.NO_ACTION),
+                ):
+                    cephadm_module.last_monmap = datetime_now()
+                    cephadm_module.upgrade.upgrade_state = UpgradeState('target_image', 0)
+                    result = cephadm_module._plan(spec)
+
+                assert result['reconfig'] == [], (
+                    f"Expected empty reconfig during upgrade, got {result['reconfig']!r}"
+                )
+                assert result['redeploy'] == []
+
+    @mock.patch("cephadm.serve.CephadmServe._run_cephadm", _run_cephadm('[]'))
+    def test_plan_monmap_change_shown_when_upgrade_paused(self, cephadm_module: CephadmOrchestrator):
+        from cephadm.upgrade import UpgradeState
+        from cephadm import utils as ceph_utils
+        from cephadm.services.service_registry import service_registry as _sr
+
+        with with_host(cephadm_module, 'host1'):
+            cephadm_module.check_mon_command({
+                'prefix': 'config set', 'who': 'mon',
+                'name': 'public_network', 'value': '127.0.0.0/8',
+            })
+            cephadm_module.cache.update_host_networks(
+                'host1', {'127.0.0.0/8': ['127.0.0.1']})
+            spec = ServiceSpec(
+                service_type='mon',
+                placement=PlacementSpec(hosts=['host1'], count=1),
+            )
+            with with_service(cephadm_module, spec, CephadmOrchestrator.apply_mon, 'host1'):
+                daemons = cephadm_module.cache.get_daemons_by_service('mon')
+                assert daemons
+                daemon = daemons[0]
+                host = daemon.hostname
+
+                past = str_to_datetime('2000-01-01T00:00:00.000000Z')
+                cephadm_module.cache.update_daemon_config_deps(
+                    host, daemon.name(), [], past
+                )
+                daemon.extra_container_args = None
+                spec.extra_container_args = None
+                daemon.extra_entrypoint_args = None
+                spec.extra_entrypoint_args = None
+
+                svc = _sr.get_service('mon')
+                with mock.patch.object(
+                    type(svc),
+                    'choose_next_action',
+                    return_value=ceph_utils.NextDaemonStep(ceph_utils.Action.NO_ACTION),
+                ):
+                    cephadm_module.last_monmap = datetime_now()
+                    cephadm_module.upgrade.upgrade_state = UpgradeState(
+                        'target_image', 0, paused=True)
+                    result = cephadm_module._plan(spec)
+
+                assert daemon.name() in result['reconfig'], (
+                    f"Expected {daemon.name()!r} in reconfig (paused upgrade), "
+                    f"got {result['reconfig']!r}"
+                )
+                assert result['redeploy'] == []

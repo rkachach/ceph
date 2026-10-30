@@ -14,6 +14,7 @@ from ceph.deployment.service_spec import (
     HostPlacementSpec,
     IngressSpec,
     IscsiServiceSpec,
+    MgmtGatewaySpec,
     NFSServiceSpec,
     NodeProxySpec,
     OAuth2ProxySpec,
@@ -943,6 +944,39 @@ def test_nfs_spec_cephfs_client_log_dir_path():
             placement=PlacementSpec(count=1),
             enable_cephfs_client_log=True,
             cephfs_client_log_dir='/',
+        ).validate()
+
+
+@pytest.mark.parametrize('log_dir', ['//', '/..', '/tmp/..', '/etc', '/var'])
+def test_nfs_spec_cephfs_client_log_dir_rejects_root_aliases(log_dir):
+    """Paths that are, escape to, or name a protected system dir are refused."""
+    with pytest.raises(SpecValidationError):
+        NFSServiceSpec(
+            service_id='mynfs',
+            placement=PlacementSpec(count=1),
+            enable_cephfs_client_log=True,
+            cephfs_client_log_dir=log_dir,
+        ).validate()
+
+
+@pytest.mark.parametrize('clients_per_pool', [2, 3, 64])
+def test_nfs_spec_clients_per_pool_accepted(clients_per_pool):
+    """Pool sizes within the range NFS-Ganesha supports are accepted."""
+    NFSServiceSpec(
+        service_id='mynfs',
+        placement=PlacementSpec(count=1),
+        clients_per_pool=clients_per_pool,
+    ).validate()
+
+
+@pytest.mark.parametrize('clients_per_pool', [-1, 0, 1, 65, 1000])
+def test_nfs_spec_clients_per_pool_out_of_range(clients_per_pool):
+    """Ganesha rejects pools outside 2..64, so the spec must not accept them."""
+    with pytest.raises(SpecValidationError, match='clients_per_pool'):
+        NFSServiceSpec(
+            service_id='mynfs',
+            placement=PlacementSpec(count=1),
+            clients_per_pool=clients_per_pool,
         ).validate()
 
 
@@ -2042,3 +2076,53 @@ def test_multiple_labels_to_from_string_and_json():
     assert placement.count_per_label == 2
     assert from_json_placement.count_per_label == 2
     assert from_string_placement.count_per_label == 2
+
+
+@pytest.mark.parametrize("endpoint", [
+    "127.0.0.1:8988",
+    "10.0.0.5:8988",
+    "[::1]:8988",
+    "[fd00::5]:8988",
+])
+def test_mgmt_gateway_paver_endpoint_valid(endpoint):
+    spec = MgmtGatewaySpec(paver_endpoint=endpoint)
+    spec.validate()
+    assert spec.paver_endpoint == endpoint
+
+
+@pytest.mark.parametrize("endpoint", [
+    "127.0.0.1",  # no port
+    "::1:8988",  # unbracketed IPv6
+    "h:1; x",
+    "h:1/x",
+    "a b:1",
+    "999.1.1.1:80",
+    "1.2.3.4.5:80",
+    "my_host:1",
+    "-bad:1",
+    "a..b:1",
+    "host:0",
+    "host:99999",
+    "http://h:1",
+    "http://127.0.0.1:8988",
+    "https://127.0.0.1:8988",
+    "paver:8988",  # hostnames are not accepted, only IPs
+    "paver.example.com:8988",
+    "127.0.0.1:8988/x",
+    "127.0.0.1:8988;}",
+    "127.0.0.1:8988\n",
+    "u@127.0.0.1:8988",
+    "[fe80::1%eth0]:8988",  # zone IDs
+    "127.0.0.1:",
+    8988,  # not a string
+    ["127.0.0.1:8988"],
+])
+def test_mgmt_gateway_paver_endpoint_invalid(endpoint):
+    with pytest.raises(SpecValidationError, match="Invalid paver_endpoint"):
+        MgmtGatewaySpec(paver_endpoint=endpoint).validate()
+
+
+def test_mgmt_gateway_paver_endpoint_unset_is_valid():
+    spec = MgmtGatewaySpec()
+    spec.validate()
+    assert spec.paver_endpoint is None

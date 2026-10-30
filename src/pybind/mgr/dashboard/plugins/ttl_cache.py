@@ -60,6 +60,13 @@ class TTLCache:
 
             self.cache[key] = TTLCache.CachedValue(value, time())
 
+    def pop(self, key, default=None):
+        with self.rlock:
+            if key in self.cache:
+                del self.cache[key]
+                return key
+            return default
+
     def clear(self):
         with self.rlock:
             self.cache.clear()

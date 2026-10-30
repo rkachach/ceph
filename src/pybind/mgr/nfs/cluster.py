@@ -26,7 +26,8 @@ from .utils import (
     USER_CONF_PREFIX,
     qos_conf_obj_name,
     normalize_auth_entity,
-    entity_belongs_to_nfs_cluster)
+    entity_belongs_to_nfs_cluster,
+    get_nfs_spec_for_cluster)
 from .rados_utils import NFSRados
 
 if TYPE_CHECKING:
@@ -379,6 +380,7 @@ class NFSCluster:
             port: Optional[int] = None,
             cluster_qos_config: Optional[Dict[str, Union[str, bool, int]]] = None,
             enable_nfsv3: bool = False,
+            enable_nfs_metrics: bool = False,
             ssl: bool = False,
             ssl_cert: Optional[str] = None,
             ssl_key: Optional[str] = None,
@@ -397,6 +399,7 @@ class NFSCluster:
             ip_addrs: Optional[Dict[str, str]] = None,
             monitoring_ip_addrs: Optional[Dict[str, str]] = None,
             monitoring_port: Optional[int] = None,
+            clients_per_pool: Optional[int] = None,
     ) -> None:
         if not port:
             port = 2049   # default nfs port
@@ -432,6 +435,7 @@ class NFSCluster:
                                   enable_haproxy_protocol=enable_haproxy_protocol,
                                   cluster_qos_config=cluster_qos_config,
                                   enable_nfsv3=enable_nfsv3,
+                                  enable_nfs_metrics=enable_nfs_metrics,
                                   ssl=ssl,
                                   ssl_cert=ssl_cert,
                                   ssl_key=ssl_key,
@@ -449,7 +453,8 @@ class NFSCluster:
                                   kmip_host_list=kmip_host_list,
                                   ip_addrs=ip_addrs,
                                   monitoring_ip_addrs=monitoring_ip_addrs,
-                                  monitoring_port=monitoring_port)
+                                  monitoring_port=monitoring_port,
+                                  clients_per_pool=clients_per_pool)
             completion = self.mgr.apply_nfs(spec)
             orchestrator.raise_if_exception(completion)
             ispec = IngressSpec(service_type='ingress',
@@ -470,6 +475,7 @@ class NFSCluster:
                                   port=port,
                                   cluster_qos_config=cluster_qos_config,
                                   enable_nfsv3=enable_nfsv3,
+                                  enable_nfs_metrics=enable_nfs_metrics,
                                   ssl=ssl,
                                   ssl_cert=ssl_cert,
                                   ssl_key=ssl_key,
@@ -487,7 +493,8 @@ class NFSCluster:
                                   kmip_host_list=kmip_host_list,
                                   ip_addrs=ip_addrs,
                                   monitoring_ip_addrs=monitoring_ip_addrs,
-                                  monitoring_port=monitoring_port)
+                                  monitoring_port=monitoring_port,
+                                  clients_per_pool=clients_per_pool)
             completion = self.mgr.apply_nfs(spec)
             orchestrator.raise_if_exception(completion)
         log.debug("Successfully deployed nfs daemons with cluster id %s and placement %s",
@@ -516,6 +523,7 @@ class NFSCluster:
             port: Optional[int] = None,
             cluster_qos_config: Optional[Dict[str, Union[str, bool, int]]] = None,
             enable_nfsv3: bool = False,
+            enable_nfs_metrics: bool = False,
             ssl: bool = False,
             ssl_cert: Optional[str] = None,
             ssl_key: Optional[str] = None,
@@ -534,6 +542,7 @@ class NFSCluster:
             ip_addrs: Optional[Dict[str, str]] = None,
             monitoring_ip_addrs: Optional[Dict[str, str]] = None,
             monitoring_port: Optional[int] = None,
+            clients_per_pool: Optional[int] = None,
     ) -> None:
         try:
             if virtual_ip:
@@ -565,6 +574,7 @@ class NFSCluster:
                     port=port,
                     cluster_qos_config=cluster_qos_config,
                     enable_nfsv3=enable_nfsv3,
+                    enable_nfs_metrics=enable_nfs_metrics,
                     ssl=ssl,
                     ssl_cert=ssl_cert,
                     ssl_key=ssl_key,
@@ -582,7 +592,8 @@ class NFSCluster:
                     kmip_host_list=kmip_host_list,
                     ip_addrs=ip_addrs,
                     monitoring_ip_addrs=monitoring_ip_addrs,
-                    monitoring_port=monitoring_port
+                    monitoring_port=monitoring_port,
+                    clients_per_pool=clients_per_pool
                 )
                 return
             raise NonFatalError(f"{cluster_id} cluster already exists")
@@ -599,9 +610,33 @@ class NFSCluster:
                 orchestrator.raise_if_exception(completion)
                 completion = self.mgr.remove_service('nfs.' + cluster_id)
                 orchestrator.raise_if_exception(completion)
+            # The NFS service may have already been removed via 'ceph orch rm'.
+            # Check if orphaned RADOS config objects remain and clean them up.
+            elif self._rados(cluster_id).has_objects():
+                log.warning(
+                    f"NFS cluster '{cluster_id}' not found in orchestrator but RADOS objects "
+                    f"still exist. Cleaning up orphaned objects."
+                )
+            else:
+                raise NonFatalError("Cluster does not exist")
+            export_mgr = self.mgr.export_mgr
+            with export_mgr._ceph_users_locked(cluster_id):
+                # A cluster taken down through its exports has already retired
+                # its pool users. One whose service went away under 'ceph orch
+                # rm' never ran that path, so its CephX users are still around
+                # and the CEPH_USERS object naming them is about to go with
+                # the rest of the namespace. Retire them while it can still be
+                # read, or nothing records them again.
+                ceph_users = export_mgr._read_ceph_users(cluster_id)
+                if ceph_users and ceph_users.users:
+                    export_mgr._remove_pool_users(ceph_users.users)
                 self.delete_config_obj(cluster_id)
-                return
-            raise NonFatalError("Cluster does not exist")
+            # The lock _ceph_users_locked() made for this cluster stays in
+            # its registry. Dropping it would race: a caller that resolved
+            # the lock but has not taken it yet would hold one the registry
+            # no longer has, and the next caller would make a second one and
+            # run beside it. Keeping it costs an RLock per cluster id the mgr
+            # has served, and that goes with the mgr.
         except Exception as e:
             log.exception(f"Failed to delete NFS Cluster {cluster_id}")
             raise ErrorResponse.wrap(e)
@@ -694,9 +729,12 @@ class NFSCluster:
 
             updated_exports: List[str] = []
             if export_entities:
-                updated_exports = self.mgr.export_mgr.refresh_export_keys(
-                    cluster_id, export_entities
-                )
+                try:
+                    updated_exports = self.mgr.export_mgr.refresh_export_keys(
+                        cluster_id, export_entities
+                    )
+                except Exception:
+                    log.exception("Failed to refresh exports of cluster %s", cluster_id)
 
             service_redeployed = False
             if daemon_entities:
@@ -818,8 +856,15 @@ class NFSCluster:
         # Determine deployment type based on ingress configuration and actual daemon count
         deployment_type = "standalone"
         placement = None
+        clients_per_pool = None
 
-        # Get NFS service spec for placement information first
+        # Use live describe_service output, not export matching, for the current cluster config.
+        nfs_spec = get_nfs_spec_for_cluster(self.mgr, cluster_id)
+        if nfs_spec:
+            placement = nfs_spec.placement
+            clients_per_pool = getattr(nfs_spec, 'clients_per_pool', None)
+
+        # Read the live NFS service spec from the orchestrator to reflect the current cluster config.
         nfs_sc = self.mgr.describe_service(
             service_type='nfs',
             service_name=f'nfs.{cluster_id}'
@@ -856,6 +901,8 @@ class NFSCluster:
             r['port'] = ingress_port
         if monitor_port is not None:
             r['monitor_port'] = monitor_port
+        if clients_per_pool is not None:
+            r['clients_per_pool'] = clients_per_pool
 
         log.debug("Successfully fetched %s info: %s", cluster_id, r)
         return r

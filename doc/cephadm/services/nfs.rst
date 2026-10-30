@@ -157,6 +157,12 @@ Example with RDMA enabled:
    ``networks``) with ``enable_rdma``, ensure the network interface for that
    address is RDMA-capable. On the host, run ``rdma link show`` and confirm the
    netdev for the interface with the bind IP is listed.
+   If the bind IP is on a bond, the RDMA netdevs are usually the bond's member
+   devices rather than the bond itself, so cephadm checks the members instead.
+   Deployment fails if none of them are RDMA-capable, and a warning is logged
+   if only some of them are, since RDMA traffic can then fail whenever it is
+   sent over a member that is not RDMA-capable.
+
 
 Transparent State Migration (TSM)
 ----------------------------------
@@ -223,6 +229,11 @@ These values are converted to bytes when written into a ``CEPH`` block in
 ``ganesha.conf`` (as ``client_oc``, ``client_oc_size``, and
 ``client_oc_max_dirty``) when object caching is enabled.
 
+Per-component memory-statistics capture is enabled by default. To disable it,
+set ``mem_stats_disable: true`` in the service spec. This writes
+``Mem_Stats_Disable = true;`` into the ``NFS_CORE_PARAM`` block of
+``ganesha.conf`` and triggers a full NFS daemon restart.
+
 Conditional Logging
 -------------------
 
@@ -260,6 +271,8 @@ Notes:
 * Client values must be valid IP addresses or CIDR ranges.
 * Export values must be positive integers.
 * Changes take effect without restarting the NFS daemon.
+
+.. _cephadm-nfs-colocation:
 
 NFS Daemon Colocation
 ----------------------

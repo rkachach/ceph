@@ -1,11 +1,13 @@
 import contextlib
+import logging
+import re
 from typing import cast
 from unittest.mock import MagicMock, patch, ANY
 
 import pytest
 
 from ceph.utils import datetime_now
-from orchestrator import DaemonDescriptionStatus
+from orchestrator import DaemonDescriptionStatus, OrchestratorError
 
 from cephadm.serve import CephadmServe
 from cephadm.services.service_registry import service_registry
@@ -54,15 +56,19 @@ class TestNFS:
             })
 
             nfs_spec = NFSServiceSpec(service_id="foo", placement=PlacementSpec(hosts=['test']),
-                                      monitoring_ip_addrs={'test': '1.2.3.1'})
+                                      monitoring_ip_addrs={'test': '1.2.3.1'},
+                                      enable_nfs_metrics=True)
             with with_service(cephadm_module, nfs_spec) as _:
                 nfs_generated_conf, _ = service_registry.get_service('nfs').generate_config(
                     CephadmDaemonDeploySpec(host='test', daemon_id='foo.test.0.0', service_name=nfs_spec.service_name()))
                 ganesha_conf = nfs_generated_conf['files']['ganesha.conf']
                 assert "Monitoring_Addr = 1.2.3.1" in ganesha_conf
+                assert 'register_service = true' in ganesha_conf
+                assert 'nodeid = "foo.test.0.0"' in ganesha_conf
 
             nfs_spec = NFSServiceSpec(service_id="foo", placement=PlacementSpec(hosts=['test']),
-                                      monitoring_networks=['1.2.3.0/24'])
+                                      monitoring_networks=['1.2.3.0/24'],
+                                      enable_nfs_metrics=True)
             with with_service(cephadm_module, nfs_spec) as _:
                 nfs_generated_conf, _ = service_registry.get_service('nfs').generate_config(
                     CephadmDaemonDeploySpec(host='test', daemon_id='foo.test.0.0', service_name=nfs_spec.service_name()))
@@ -648,6 +654,84 @@ class TestNFS:
                 assert "Protocols = 3, 4, nfsrdma, rpcrdma" in ganesha_conf
                 assert "NFS_RDMA_Port = 1234" in ganesha_conf
 
+    @pytest.mark.parametrize(
+        "rdma_netdevs,bond_members,expected_err",
+        [
+            # bind IP is on a bond whose member devices are RDMA-capable
+            (['eno1', 'eno2'], ['eno1', 'eno2'], None),
+            # only some members are RDMA-capable: allowed, but warned about
+            (['eno1'], ['eno1', 'eno2'], None),
+            # the bond exists but none of its members are RDMA-capable
+            (['eno3'], ['eno1', 'eno2'], 'no member device of bond bond0'),
+            # bond0 is not a bond at all, just a non RDMA-capable nic
+            (['eno3'], [], 'interface bond0 (for this IP) is not RDMA-capable'),
+        ],
+    )
+    @patch("cephadm.serve.CephadmServe._run_cephadm_json")
+    @patch("cephadm.serve.CephadmServe._run_cephadm")
+    @patch("cephadm.services.nfs.NFSService.fence_old_ranks", MagicMock())
+    @patch("cephadm.services.nfs.NFSService.run_grace_tool", MagicMock())
+    @patch("cephadm.services.nfs.NFSService.purge", MagicMock())
+    @patch("cephadm.services.nfs.NFSService.create_rados_config_obj", MagicMock())
+    def test_nfs_config_rdma_bind_addr_on_bond(self, _run_cephadm, _run_cephadm_json,
+                                               rdma_netdevs, bond_members, expected_err,
+                                               caplog, cephadm_module: CephadmOrchestrator):
+        """The bind IP on a bond is checked against the bond's member devices, not its name."""
+        _run_cephadm.side_effect = async_side_effect(('{}', '', 0))
+
+        async def mock_run_cephadm_json(host, entity, command, *args, **kwargs):
+            if command == 'list-rdma':
+                return [{'link': f'rdma{i}/1', 'state': 'ACTIVE',
+                         'physical_state': 'LINK_UP', 'netdev': netdev}
+                        for i, netdev in enumerate(rdma_netdevs)]
+            if command == 'ls':
+                return []
+            return {}
+        _run_cephadm_json.side_effect = mock_run_cephadm_json
+
+        with with_host(cephadm_module, 'host1', addr='1.2.3.7'):
+            cephadm_module.cache.update_host_networks('host1', {
+                '1.2.3.0/24': {
+                    'bond0': ['1.2.3.7']
+                }
+            })
+            # gather-facts reports a bond's member devices as its lower_devs_list
+            cephadm_module.cache.update_host_facts('host1', {
+                'interfaces': {
+                    'bond0': {
+                        'nic_type': 'bonding' if bond_members else 'ethernet',
+                        'lower_devs_list': list(bond_members),
+                        'operstate': 'up',
+                    },
+                },
+            })
+            nfs_spec = NFSServiceSpec(
+                service_id="foo",
+                placement=PlacementSpec(hosts=['host1']),
+                enable_rdma=True,
+            )
+            with with_service(cephadm_module, nfs_spec) as _:
+                deploy_ctx = DaemonDeployContext(CephadmDaemonDeploySpec(
+                    host='host1',
+                    daemon_id='foo.host1.0.0',
+                    service_name=nfs_spec.service_name(),
+                    ip='1.2.3.7',
+                    ports=[2049, 9587, 20049],
+                ))
+                nfs_svc = service_registry.get_service('nfs')
+                if expected_err:
+                    with pytest.raises(OrchestratorError, match=re.escape(expected_err)):
+                        nfs_svc.generate_config(deploy_ctx)
+                else:
+                    with caplog.at_level(logging.WARNING, logger='cephadm.services.nfs'):
+                        nfs_generated_conf, _ = nfs_svc.generate_config(deploy_ctx)
+                    ganesha_conf = nfs_generated_conf['files']['ganesha.conf']
+                    assert "Bind_addr = 1.2.3.7" in ganesha_conf
+                    assert "Protocols = 4, nfsrdma, rpcrdma" in ganesha_conf
+                    partially_rdma_capable = set(rdma_netdevs) != set(bond_members)
+                    warned = 'only some member devices of bond bond0' in caplog.text
+                    assert warned == partially_rdma_capable
+
     @patch("cephadm.serve.CephadmServe._run_cephadm")
     @patch("cephadm.services.nfs.NFSService.fence_old_ranks", MagicMock())
     @patch("cephadm.services.nfs.NFSService.run_grace_tool", MagicMock())
@@ -690,6 +774,8 @@ class TestNFS:
                     CephadmDaemonDeploySpec(host='test', daemon_id='foo.test.0.0', service_name=nfs_spec.service_name()))
                 ganesha_conf = nfs_generated_conf['files']['ganesha.conf']
                 assert "Protocols = 4;" in ganesha_conf
+                assert 'register_service = true' in ganesha_conf
+                assert 'nodeid = "foo.test.0.0"' in ganesha_conf
 
             # Test with enable_nfsv3=True
             nfs_spec = NFSServiceSpec(service_id="foo", placement=PlacementSpec(hosts=['test']),
@@ -699,6 +785,592 @@ class TestNFS:
                     CephadmDaemonDeploySpec(host='test', daemon_id='foo.test.0.0', service_name=nfs_spec.service_name()))
                 ganesha_conf = nfs_generated_conf['files']['ganesha.conf']
                 assert "Protocols = 3, 4;" in ganesha_conf
+
+    @patch("cephadm.serve.CephadmServe._run_cephadm")
+    @patch("cephadm.services.nfs.NFSService.fence_old_ranks", MagicMock())
+    @patch("cephadm.services.nfs.NFSService.run_grace_tool", MagicMock())
+    @patch("cephadm.services.nfs.NFSService.purge", MagicMock())
+    @patch("cephadm.services.nfs.NFSService.create_rados_config_obj", MagicMock())
+    def test_nfs_mem_stats_disable_default(self, _run_cephadm, cephadm_module: CephadmOrchestrator):
+        """Default: Mem_Stats_Disable not written when mem_stats_disable is unset."""
+        _run_cephadm.side_effect = async_side_effect(('{}', '', 0))
+
+        with with_host(cephadm_module, 'test'):
+            nfs_spec = NFSServiceSpec(service_id="foo", placement=PlacementSpec(hosts=['test']))
+            with with_service(cephadm_module, nfs_spec) as _:
+                nfs_generated_conf, _ = service_registry.get_service('nfs').generate_config(
+                    CephadmDaemonDeploySpec(
+                        host='test',
+                        daemon_id='foo.test.0.0',
+                        service_name=nfs_spec.service_name(),
+                        rank=0,
+                    ))
+                ganesha_conf = nfs_generated_conf['files']['ganesha.conf']
+                assert 'Mem_Stats_Disable' not in ganesha_conf
+
+    @patch("cephadm.serve.CephadmServe._run_cephadm")
+    @patch("cephadm.services.nfs.NFSService.fence_old_ranks", MagicMock())
+    @patch("cephadm.services.nfs.NFSService.run_grace_tool", MagicMock())
+    @patch("cephadm.services.nfs.NFSService.purge", MagicMock())
+    @patch("cephadm.services.nfs.NFSService.create_rados_config_obj", MagicMock())
+    def test_nfs_client_object_cache_default_disabled(self, _run_cephadm, cephadm_module: CephadmOrchestrator):
+        """Default: no CEPH block when client object cache is disabled and unset."""
+        _run_cephadm.side_effect = async_side_effect(('{}', '', 0))
+
+        with with_host(cephadm_module, 'test'):
+            nfs_spec = NFSServiceSpec(service_id="foo", placement=PlacementSpec(hosts=['test']))
+            with with_service(cephadm_module, nfs_spec) as _:
+                nfs_generated_conf, _ = service_registry.get_service('nfs').generate_config(
+                    CephadmDaemonDeploySpec(host='test', daemon_id='foo.test.0.0',
+                                            service_name=nfs_spec.service_name()))
+                ganesha_conf = nfs_generated_conf['files']['ganesha.conf']
+                assert 'CEPH {' not in ganesha_conf
+                assert "client_oc" not in ganesha_conf
+                assert "client_oc_size" not in ganesha_conf
+                assert "client_oc_max_dirty" not in ganesha_conf
+
+    @patch("cephadm.serve.CephadmServe._run_cephadm")
+    @patch("cephadm.services.nfs.NFSService.fence_old_ranks", MagicMock())
+    @patch("cephadm.services.nfs.NFSService.run_grace_tool", MagicMock())
+    @patch("cephadm.services.nfs.NFSService.purge", MagicMock())
+    @patch("cephadm.services.nfs.NFSService.create_rados_config_obj", MagicMock())
+    def test_nfs_mem_stats_disable_true(self, _run_cephadm, cephadm_module: CephadmOrchestrator):
+        """mem_stats_disable=True writes Mem_Stats_Disable = true; in NFS_CORE_PARAM."""
+        _run_cephadm.side_effect = async_side_effect(('{}', '', 0))
+
+        with with_host(cephadm_module, 'test'):
+            nfs_spec = NFSServiceSpec(
+                service_id="foo",
+                placement=PlacementSpec(hosts=['test']),
+                mem_stats_disable=True,
+            )
+            with with_service(cephadm_module, nfs_spec) as _:
+                nfs_generated_conf, _ = service_registry.get_service('nfs').generate_config(
+                    CephadmDaemonDeploySpec(
+                        host='test',
+                        daemon_id='foo.test.0.0',
+                        service_name=nfs_spec.service_name(),
+                        rank=0,
+                    ))
+                ganesha_conf = nfs_generated_conf['files']['ganesha.conf']
+                assert 'Mem_Stats_Disable = true;' in ganesha_conf
+
+    @patch("cephadm.serve.CephadmServe._run_cephadm")
+    @patch("cephadm.services.nfs.NFSService.fence_old_ranks", MagicMock())
+    @patch("cephadm.services.nfs.NFSService.run_grace_tool", MagicMock())
+    @patch("cephadm.services.nfs.NFSService.purge", MagicMock())
+    @patch("cephadm.services.nfs.NFSService.create_rados_config_obj", MagicMock())
+    def test_nfs_client_object_cache_enabled(self, _run_cephadm, cephadm_module: CephadmOrchestrator):
+        """enable_client_object_cache settings are written into a CEPH block."""
+        _run_cephadm.side_effect = async_side_effect(('{}', '', 0))
+
+        with with_host(cephadm_module, 'test'):
+            nfs_spec = NFSServiceSpec(
+                service_id="foo",
+                placement=PlacementSpec(hosts=['test']),
+                enable_client_object_cache=True,
+                client_object_cache_size='1MiB',
+                client_object_cache_max_dirty=0,
+            )
+            with with_service(cephadm_module, nfs_spec) as _:
+                nfs_generated_conf, _ = service_registry.get_service('nfs').generate_config(
+                    CephadmDaemonDeploySpec(host='test', daemon_id='foo.test.0.0',
+                                            service_name=nfs_spec.service_name()))
+                ganesha_conf = nfs_generated_conf['files']['ganesha.conf']
+                assert ganesha_conf.count('CEPH {') == 1
+                assert "client_oc = true;" in ganesha_conf
+                assert "client_oc_size = 1048576;" in ganesha_conf
+                assert "client_oc_max_dirty = 0;" in ganesha_conf
+
+    @patch("cephadm.serve.CephadmServe._run_cephadm")
+    @patch("cephadm.services.nfs.NFSService.fence_old_ranks", MagicMock())
+    @patch("cephadm.services.nfs.NFSService.run_grace_tool", MagicMock())
+    @patch("cephadm.services.nfs.NFSService.purge", MagicMock())
+    @patch("cephadm.services.nfs.NFSService.create_rados_config_obj", MagicMock())
+    def test_nfs_mem_stats_disable_false_explicit(self, _run_cephadm, cephadm_module: CephadmOrchestrator):
+        """mem_stats_disable=False explicitly: Mem_Stats_Disable not written (uses Ganesha default)."""
+        _run_cephadm.side_effect = async_side_effect(('{}', '', 0))
+
+        with with_host(cephadm_module, 'test'):
+            nfs_spec = NFSServiceSpec(
+                service_id="foo",
+                placement=PlacementSpec(hosts=['test']),
+                mem_stats_disable=False,
+            )
+            with with_service(cephadm_module, nfs_spec) as _:
+                nfs_generated_conf, _ = service_registry.get_service('nfs').generate_config(
+                    CephadmDaemonDeploySpec(
+                        host='test',
+                        daemon_id='foo.test.0.0',
+                        service_name=nfs_spec.service_name(),
+                        rank=0,
+                    ))
+                ganesha_conf = nfs_generated_conf['files']['ganesha.conf']
+                assert 'Mem_Stats_Disable' not in ganesha_conf
+
+    @patch("cephadm.serve.CephadmServe._run_cephadm")
+    @patch("cephadm.services.nfs.NFSService.fence_old_ranks", MagicMock())
+    @patch("cephadm.services.nfs.NFSService.run_grace_tool", MagicMock())
+    @patch("cephadm.services.nfs.NFSService.purge", MagicMock())
+    @patch("cephadm.services.nfs.NFSService.create_rados_config_obj", MagicMock())
+    def test_nfs_enable_metrics(self, _run_cephadm, cephadm_module: CephadmOrchestrator):
+        """NFS metrics: Monitoring_Port and Enable_Metrics rendered only when enable_nfs_metrics=True."""
+        _run_cephadm.side_effect = async_side_effect(('{}', '', 0))
+
+        with with_host(cephadm_module, 'test'):
+            # Default (enable_nfs_metrics=False): no monitoring config
+            nfs_spec = NFSServiceSpec(service_id="foo", placement=PlacementSpec(hosts=['test']))
+            with with_service(cephadm_module, nfs_spec) as _:
+                nfs_generated_conf, _ = service_registry.get_service('nfs').generate_config(
+                    CephadmDaemonDeploySpec(host='test', daemon_id='foo.test.0.0',
+                                            service_name=nfs_spec.service_name()))
+                ganesha_conf = nfs_generated_conf['files']['ganesha.conf']
+                assert "Monitoring_Port" not in ganesha_conf
+                assert "Enable_Metrics" not in ganesha_conf
+
+            # Explicit enable_nfs_metrics=True: monitoring config rendered
+            nfs_spec = NFSServiceSpec(service_id="foo", placement=PlacementSpec(hosts=['test']),
+                                      enable_nfs_metrics=True)
+            with with_service(cephadm_module, nfs_spec) as _:
+                nfs_generated_conf, _ = service_registry.get_service('nfs').generate_config(
+                    CephadmDaemonDeploySpec(host='test', daemon_id='foo.test.0.0',
+                                            service_name=nfs_spec.service_name()))
+                ganesha_conf = nfs_generated_conf['files']['ganesha.conf']
+                assert "Monitoring_Port = 9587;" in ganesha_conf
+                assert "Enable_Metrics = true;" in ganesha_conf
+
+    @patch("cephadm.serve.CephadmServe._run_cephadm")
+    @patch("cephadm.services.nfs.NFSService.fence_old_ranks", MagicMock())
+    @patch("cephadm.services.nfs.NFSService.run_grace_tool", MagicMock())
+    @patch("cephadm.services.nfs.NFSService.purge", MagicMock())
+    @patch("cephadm.services.nfs.NFSService.create_rados_config_obj", MagicMock())
+    def test_nfs_mem_stats_disable_default(self, _run_cephadm, cephadm_module: CephadmOrchestrator):
+        """Default: Mem_Stats_Disable not written when mem_stats_disable is unset."""
+        _run_cephadm.side_effect = async_side_effect(('{}', '', 0))
+
+        with with_host(cephadm_module, 'test'):
+            nfs_spec = NFSServiceSpec(service_id="foo", placement=PlacementSpec(hosts=['test']))
+            with with_service(cephadm_module, nfs_spec) as _:
+                nfs_generated_conf, _ = service_registry.get_service('nfs').generate_config(
+                    DaemonDeployContext(CephadmDaemonDeploySpec(host='test', daemon_id='foo.test.0.0',
+                                                                service_name=nfs_spec.service_name(),
+                                                                rank=0)))
+                ganesha_conf = nfs_generated_conf['files']['ganesha.conf']
+                assert 'Mem_Stats_Disable' not in ganesha_conf
+
+    @patch("cephadm.serve.CephadmServe._run_cephadm")
+    @patch("cephadm.services.nfs.NFSService.fence_old_ranks", MagicMock())
+    @patch("cephadm.services.nfs.NFSService.run_grace_tool", MagicMock())
+    @patch("cephadm.services.nfs.NFSService.purge", MagicMock())
+    @patch("cephadm.services.nfs.NFSService.create_rados_config_obj", MagicMock())
+    def test_nfs_colocation_metrics_disabled(self, _run_cephadm, cephadm_module: CephadmOrchestrator):
+        """Colocated NFS daemon with metrics disabled: no monitoring port in config or firewall."""
+        _run_cephadm.side_effect = async_side_effect(('{}', '', 0))
+
+        with with_host(cephadm_module, 'test'):
+            nfs_spec = NFSServiceSpec(
+                service_id="foo",
+                placement=PlacementSpec(hosts=['test']),
+                enable_nfs_metrics=False,
+            )
+            with with_service(cephadm_module, nfs_spec) as _:
+                daemon_spec = CephadmDaemonDeploySpec(
+                    host='test', daemon_id='foo.test.0.0',
+                    service_name=nfs_spec.service_name(),
+                    rank=0,
+                    ports=[3049, 9588, 31312],
+                )
+                nfs_generated_conf, _ = service_registry.get_service('nfs').generate_config(
+                    daemon_spec)
+                ganesha_conf = nfs_generated_conf['files']['ganesha.conf']
+                assert "Monitoring_Port" not in ganesha_conf
+                assert "Enable_Metrics" not in ganesha_conf
+                assert '9588' not in str(daemon_spec.port_ips)
+
+    @patch("cephadm.serve.CephadmServe._run_cephadm")
+    @patch("cephadm.services.nfs.NFSService.fence_old_ranks", MagicMock())
+    @patch("cephadm.services.nfs.NFSService.run_grace_tool", MagicMock())
+    @patch("cephadm.services.nfs.NFSService.purge", MagicMock())
+    @patch("cephadm.services.nfs.NFSService.create_rados_config_obj", MagicMock())
+    def test_nfs_mem_stats_disable_true(self, _run_cephadm, cephadm_module: CephadmOrchestrator):
+        """mem_stats_disable=True writes Mem_Stats_Disable = true; in NFS_CORE_PARAM."""
+        _run_cephadm.side_effect = async_side_effect(('{}', '', 0))
+
+        with with_host(cephadm_module, 'test'):
+            nfs_spec = NFSServiceSpec(
+                service_id="foo",
+                placement=PlacementSpec(hosts=['test']),
+                mem_stats_disable=True,
+            )
+            with with_service(cephadm_module, nfs_spec) as _:
+                nfs_generated_conf, _ = service_registry.get_service('nfs').generate_config(
+                    DaemonDeployContext(CephadmDaemonDeploySpec(host='test', daemon_id='foo.test.0.0',
+                                                                service_name=nfs_spec.service_name(),
+                                                                rank=0)))
+                ganesha_conf = nfs_generated_conf['files']['ganesha.conf']
+                assert 'Mem_Stats_Disable = true;' in ganesha_conf
+
+    @patch("cephadm.serve.CephadmServe._run_cephadm")
+    @patch("cephadm.services.nfs.NFSService.fence_old_ranks", MagicMock())
+    @patch("cephadm.services.nfs.NFSService.run_grace_tool", MagicMock())
+    @patch("cephadm.services.nfs.NFSService.purge", MagicMock())
+    @patch("cephadm.services.nfs.NFSService.create_rados_config_obj", MagicMock())
+    def test_nfs_mem_stats_disable_false_explicit(self, _run_cephadm, cephadm_module: CephadmOrchestrator):
+        """mem_stats_disable=False explicitly: Mem_Stats_Disable not written (uses Ganesha default)."""
+        _run_cephadm.side_effect = async_side_effect(('{}', '', 0))
+
+        with with_host(cephadm_module, 'test'):
+            nfs_spec = NFSServiceSpec(
+                service_id="foo",
+                placement=PlacementSpec(hosts=['test']),
+                mem_stats_disable=False,
+            )
+            with with_service(cephadm_module, nfs_spec) as _:
+                nfs_generated_conf, _ = service_registry.get_service('nfs').generate_config(
+                    DaemonDeployContext(CephadmDaemonDeploySpec(host='test', daemon_id='foo.test.0.0',
+                                                                service_name=nfs_spec.service_name(),
+                                                                rank=0)))
+                ganesha_conf = nfs_generated_conf['files']['ganesha.conf']
+                assert 'Mem_Stats_Disable' not in ganesha_conf
+
+    @patch("cephadm.serve.CephadmServe._run_cephadm")
+    @patch("cephadm.services.nfs.NFSService.fence_old_ranks", MagicMock())
+    @patch("cephadm.services.nfs.NFSService.run_grace_tool", MagicMock())
+    @patch("cephadm.services.nfs.NFSService.purge", MagicMock())
+    @patch("cephadm.services.nfs.NFSService.create_rados_config_obj", MagicMock())
+    def test_nfs_byok_config(self, _run_cephadm, cephadm_module: CephadmOrchestrator):
+        _run_cephadm.side_effect = async_side_effect(('{}', '', 0))
+
+        with with_host(cephadm_module, 'test', addr='1.2.3.7'):
+            cephadm_module.cache.update_host_networks('test', {
+                '1.2.3.0/24': {
+                    'if0': ['1.2.3.1']
+                }
+            })
+
+            nfs_spec = NFSServiceSpec(service_id="foo", placement=PlacementSpec(hosts=['test']),
+                                      kmip_cert='kmip_cert', kmip_key='kmip_key',
+                                      kmip_ca_cert='kmip_ca_cert', kmip_host_list=['test'])
+            with with_service(cephadm_module, nfs_spec) as _:
+                nfs_generated_conf, _ = service_registry.get_service('nfs').generate_config(
+                    DaemonDeployContext(CephadmDaemonDeploySpec(host='test', daemon_id='foo.test.0.0', service_name=nfs_spec.service_name())))
+                ganesha_conf = nfs_generated_conf['files']['ganesha.conf']
+                expected_kmip_block = (
+                    '{\n'
+                    '        HOST {\n'
+                    '                addr = "test";\n'
+                    '        }\n'
+                    '        cert = /etc/ganesha/kmip/kmip_cert.pem;\n'
+                    '        key = /etc/ganesha/kmip/kmip_key.pem;\n'
+                    '        ca = /etc/ganesha/kmip/kmip_ca_cert.pem;\n'
+                    '}'
+                )
+                assert expected_kmip_block in ganesha_conf
+                assert '%plugin ganesha/libkmip_fscrypt.so' in ganesha_conf
+                assert nfs_generated_conf['files']['kmip_cert.pem'] == 'kmip_cert'
+                assert nfs_generated_conf['files']['kmip_key.pem'] == 'kmip_key'
+                assert nfs_generated_conf['files']['kmip_ca_cert.pem'] == 'kmip_ca_cert'
+
+            nfs_spec = NFSServiceSpec(service_id="foo", placement=PlacementSpec(hosts=['test']),
+                                      kmip_cert='kmip_cert', kmip_key='kmip_key',
+                                      kmip_ca_cert='kmip_ca_cert',
+                                      kmip_host_list=[{'addr': 'test', 'port': 443}])
+            with with_service(cephadm_module, nfs_spec) as _:
+                nfs_generated_conf, _ = service_registry.get_service('nfs').generate_config(
+                    DaemonDeployContext(CephadmDaemonDeploySpec(host='test', daemon_id='foo.test.0.0', service_name=nfs_spec.service_name())))
+                ganesha_conf = nfs_generated_conf['files']['ganesha.conf']
+                expected_kmip_block = (
+                    '{\n'
+                    '        HOST {\n'
+                    '                addr = "test";\n'
+                    '                port = 443;\n'
+                    '        }\n'
+                    '        cert = /etc/ganesha/kmip/kmip_cert.pem;\n'
+                    '        key = /etc/ganesha/kmip/kmip_key.pem;\n'
+                    '        ca = /etc/ganesha/kmip/kmip_ca_cert.pem;\n'
+                    '}'
+                )
+                assert expected_kmip_block in ganesha_conf
+                assert nfs_generated_conf['files']['kmip_cert.pem'] == 'kmip_cert'
+                assert nfs_generated_conf['files']['kmip_key.pem'] == 'kmip_key'
+                assert nfs_generated_conf['files']['kmip_ca_cert.pem'] == 'kmip_ca_cert'
+
+            nfs_spec = NFSServiceSpec(service_id="foo", placement=PlacementSpec(hosts=['test']),
+                                      kmip_cert='kmip_cert', kmip_key='kmip_key',
+                                      kmip_ca_cert='kmip_ca_cert',
+                                      kmip_host_list=[{'addr': 'test', 'port': 443, 'servername': 'test', 'verify_hostname': 'test'}])
+            with with_service(cephadm_module, nfs_spec) as _:
+                nfs_generated_conf, _ = service_registry.get_service('nfs').generate_config(
+                    DaemonDeployContext(CephadmDaemonDeploySpec(host='test', daemon_id='foo.test.0.0', service_name=nfs_spec.service_name())))
+                ganesha_conf = nfs_generated_conf['files']['ganesha.conf']
+                expected_kmip_block = (
+                    '{\n'
+                    '        HOST {\n'
+                    '                addr = "test";\n'
+                    '                port = 443;\n'
+                    '                servername = "test";\n'
+                    '                verify_hostname = "test";\n'
+                    '        }\n'
+                    '        cert = /etc/ganesha/kmip/kmip_cert.pem;\n'
+                    '        key = /etc/ganesha/kmip/kmip_key.pem;\n'
+                    '        ca = /etc/ganesha/kmip/kmip_ca_cert.pem;\n'
+                    '}'
+                )
+                assert expected_kmip_block in ganesha_conf
+                assert nfs_generated_conf['files']['kmip_cert.pem'] == 'kmip_cert'
+                assert nfs_generated_conf['files']['kmip_key.pem'] == 'kmip_key'
+                assert nfs_generated_conf['files']['kmip_ca_cert.pem'] == 'kmip_ca_cert'
+
+    @patch("cephadm.serve.CephadmServe._run_cephadm")
+    @patch("cephadm.services.nfs.NFSService.fence_old_ranks", MagicMock())
+    @patch("cephadm.services.nfs.NFSService.run_grace_tool", MagicMock())
+    @patch("cephadm.services.nfs.NFSService.purge", MagicMock())
+    @patch("cephadm.services.nfs.NFSService.create_rados_config_obj", MagicMock())
+    def test_nfs_clients_per_pool_in_ganesha_conf(self, _run_cephadm, cephadm_module: CephadmOrchestrator):
+        """clients_per_pool is written into a CEPH block."""
+        _run_cephadm.side_effect = async_side_effect(('{}', '', 0))
+
+        with with_host(cephadm_module, 'test'):
+            nfs_spec = NFSServiceSpec(
+                service_id="foo",
+                placement=PlacementSpec(hosts=['test']),
+                clients_per_pool=3,
+            )
+            with with_service(cephadm_module, nfs_spec) as _:
+                nfs_generated_conf, _ = service_registry.get_service('nfs').generate_config(
+                    CephadmDaemonDeploySpec(host='test', daemon_id='foo.test.0.0',
+                                            service_name=nfs_spec.service_name(),
+                                            rank=0))
+                ganesha_conf = nfs_generated_conf['files']['ganesha.conf']
+                assert ganesha_conf.count('CEPH {') == 1
+                assert "clients_per_pool = 3;" in ganesha_conf
+
+    @patch("cephadm.serve.CephadmServe._run_cephadm")
+    @patch("cephadm.services.nfs.NFSService.fence_old_ranks", MagicMock())
+    @patch("cephadm.services.nfs.NFSService.run_grace_tool", MagicMock())
+    @patch("cephadm.services.nfs.NFSService.purge", MagicMock())
+    @patch("cephadm.services.nfs.NFSService.create_rados_config_obj", MagicMock())
+    def test_nfs_clients_per_pool_enable_on_existing_cluster(
+            self, _run_cephadm, cephadm_module: CephadmOrchestrator):
+        """A cluster without a client pool can be converted to one."""
+        _run_cephadm.side_effect = async_side_effect(('{}', '', 0))
+
+        with with_host(cephadm_module, 'test'):
+            nfs_spec = NFSServiceSpec(
+                service_id="foo",
+                placement=PlacementSpec(hosts=['test']),
+            )
+            with with_service(cephadm_module, nfs_spec):
+                changed = NFSServiceSpec(
+                    service_id="foo",
+                    placement=PlacementSpec(hosts=['test']),
+                    clients_per_pool=3,
+                )
+                cephadm_module.apply_nfs(changed)
+                stored = cephadm_module.spec_store['nfs.foo'].spec
+                assert cast(NFSServiceSpec, stored).clients_per_pool == 3
+
+                # Growing the pool is allowed too.
+                grown = NFSServiceSpec(
+                    service_id="foo",
+                    placement=PlacementSpec(hosts=['test']),
+                    clients_per_pool=5,
+                )
+                cephadm_module.apply_nfs(grown)
+                stored = cephadm_module.spec_store['nfs.foo'].spec
+                assert cast(NFSServiceSpec, stored).clients_per_pool == 5
+
+                # A spec that says nothing about the pool leaves it alone.
+                silent = NFSServiceSpec(
+                    service_id="foo",
+                    placement=PlacementSpec(hosts=['test']),
+                )
+                cephadm_module.apply_nfs(silent)
+                stored = cephadm_module.spec_store['nfs.foo'].spec
+                assert cast(NFSServiceSpec, stored).clients_per_pool == 5
+
+    @patch("cephadm.serve.CephadmServe._run_cephadm")
+    @patch("cephadm.services.nfs.NFSService.fence_old_ranks", MagicMock())
+    @patch("cephadm.services.nfs.NFSService.run_grace_tool", MagicMock())
+    @patch("cephadm.services.nfs.NFSService.purge", MagicMock())
+    @patch("cephadm.services.nfs.NFSService.create_rados_config_obj", MagicMock())
+    def test_nfs_clients_per_pool_cannot_shrink(
+            self, _run_cephadm, cephadm_module: CephadmOrchestrator):
+        """clients_per_pool cannot be lowered on an existing cluster."""
+        _run_cephadm.side_effect = async_side_effect(('{}', '', 0))
+
+        with with_host(cephadm_module, 'test'):
+            pool_spec = NFSServiceSpec(
+                service_id="bar",
+                placement=PlacementSpec(hosts=['test']),
+                clients_per_pool=4,
+            )
+            with with_service(cephadm_module, pool_spec):
+                shrunk = NFSServiceSpec(
+                    service_id="bar",
+                    placement=PlacementSpec(hosts=['test']),
+                    clients_per_pool=3,
+                )
+                with pytest.raises(OrchestratorError, match="cannot be lowered"):
+                    cephadm_module.apply_nfs(shrunk)
+                stored = cephadm_module.spec_store['nfs.bar'].spec
+                assert cast(NFSServiceSpec, stored).clients_per_pool == 4
+
+    @patch("cephadm.serve.CephadmServe._run_cephadm")
+    @patch("cephadm.services.nfs.NFSService.fence_old_ranks", MagicMock())
+    @patch("cephadm.services.nfs.NFSService.run_grace_tool", MagicMock())
+    @patch("cephadm.services.nfs.NFSService.purge", MagicMock())
+    @patch("cephadm.services.nfs.NFSService.create_rados_config_obj", MagicMock())
+    def test_nfs_clients_per_pool_reconciles_and_reconfigures(
+            self, _run_cephadm, cephadm_module: CephadmOrchestrator):
+        """config() tops up CEPH_USERS, the deps change reconfigures the daemons."""
+        _run_cephadm.side_effect = async_side_effect(('{}', '', 0))
+
+        def pool_calls():
+            return [call.args for call in cephadm_module.remote.call_args_list
+                    if call.args[:2] == ('nfs', 'reconcile_client_pool')]
+
+        with with_host(cephadm_module, 'test'):
+            nfs_spec = NFSServiceSpec(
+                service_id="baz",
+                placement=PlacementSpec(hosts=['test']),
+            )
+            with with_service(cephadm_module, nfs_spec):
+                svc = service_registry.get_service('nfs')
+                before = svc.get_dependencies(cephadm_module, nfs_spec)
+
+                # A cluster that asks for no pool never reaches the nfs module.
+                cephadm_module.remote.reset_mock()
+                svc.config(nfs_spec)
+                assert pool_calls() == []
+
+                pooled = NFSServiceSpec(
+                    service_id="baz",
+                    placement=PlacementSpec(hosts=['test']),
+                    clients_per_pool=3,
+                )
+                # The pool size reaches ganesha.conf, so it has to be a
+                # dependency or the running daemons would keep the old conf.
+                after = svc.get_dependencies(cephadm_module, pooled)
+                assert after != before
+                assert 'clients_per_pool: 3' in after
+
+                # config() runs once per apply, ahead of every path that can
+                # write a ganesha.conf, so the pool is on disk before anything
+                # names it.
+                cephadm_module.remote.reset_mock()
+                svc.config(pooled)
+                assert pool_calls() == [('nfs', 'reconcile_client_pool', 'baz', 3)]
+
+                # Choosing what to do with a daemon is free of side effects:
+                # the deps change only picks the action.
+                cephadm_module.remote.reset_mock()
+                for _ in range(3):
+                    assert svc.choose_next_action(
+                        utils.Action.NO_ACTION, 'nfs', pooled,
+                        curr_deps=after, last_deps=before,
+                    ).action == utils.Action.REDEPLOY
+                assert pool_calls() == []
+
+                # Nothing is cached on the cephadm side. The nfs module owns
+                # the "already this wide" check and makes it against the
+                # CEPH_USERS object rather than against what this mgr happens
+                # to remember doing, so damage to it is still seen.
+                cephadm_module.remote.reset_mock()
+                svc.config(pooled)
+                svc.config(pooled)
+                assert pool_calls() == [
+                    ('nfs', 'reconcile_client_pool', 'baz', 3),
+                    ('nfs', 'reconcile_client_pool', 'baz', 3),
+                ]
+
+                # Growing the pool asks the nfs module for the new size.
+                grown = NFSServiceSpec(
+                    service_id="baz",
+                    placement=PlacementSpec(hosts=['test']),
+                    clients_per_pool=5,
+                )
+                cephadm_module.remote.reset_mock()
+                svc.config(grown)
+                assert pool_calls() == [('nfs', 'reconcile_client_pool', 'baz', 5)]
+
+    @patch("cephadm.serve.CephadmServe._run_cephadm")
+    @patch("cephadm.services.nfs.NFSService.fence_old_ranks", MagicMock())
+    @patch("cephadm.services.nfs.NFSService.run_grace_tool", MagicMock())
+    @patch("cephadm.services.nfs.NFSService.purge", MagicMock())
+    @patch("cephadm.services.nfs.NFSService.create_rados_config_obj", MagicMock())
+    def test_nfs_clients_per_pool_unsizable_pool_fails_the_apply(
+            self, _run_cephadm, cephadm_module: CephadmOrchestrator):
+        """A pool that cannot be sized fails the apply instead of reaching daemons.
+
+        Ganesha tolerates a CEPH_USERS block wider than clients_per_pool but
+        not a narrower one, so a daemon configured for a pool that was never
+        written would fail to start. config() runs ahead of every daemon, so
+        raising there keeps the whole apply off them.
+        """
+        _run_cephadm.side_effect = async_side_effect(('{}', '', 0))
+
+        with with_host(cephadm_module, 'test'):
+            nfs_spec = NFSServiceSpec(
+                service_id="qux",
+                placement=PlacementSpec(hosts=['test']),
+            )
+            with with_service(cephadm_module, nfs_spec):
+                svc = service_registry.get_service('nfs')
+                pooled = NFSServiceSpec(
+                    service_id="qux",
+                    placement=PlacementSpec(hosts=['test']),
+                    clients_per_pool=3,
+                )
+
+                real_remote = cephadm_module.remote
+
+                def failing_remote(module, method, *args, **kwargs):
+                    if (module, method) == ('nfs', 'reconcile_client_pool'):
+                        raise RuntimeError('mon is unavailable')
+                    return real_remote(module, method, *args, **kwargs)
+
+                with patch.object(cephadm_module, 'remote', failing_remote):
+                    with pytest.raises(OrchestratorError, match='mon is unavailable'):
+                        svc.config(pooled)
+
+                # The nfs module being gone is no different, the pool is just
+                # as unpersisted.
+                with patch.object(cephadm_module, 'remote',
+                                  MagicMock(side_effect=ImportError('no nfs module'))):
+                    with pytest.raises(OrchestratorError, match='no nfs module'):
+                        svc.config(pooled)
+
+                # Generating a daemon's config is no longer a second place the
+                # pool gets sized, config() has already run by then.
+                with patch.object(cephadm_module, 'remote', failing_remote):
+                    svc.generate_config(
+                        CephadmDaemonDeploySpec(
+                            host='test', daemon_id='qux.test.0.0',
+                            service_name=pooled.service_name(), rank=0))
+
+                # Nothing was remembered, so a later pass sizes it once the
+                # nfs module answers again.
+                cephadm_module.remote.reset_mock()
+                svc.config(pooled)
+                cephadm_module.remote.assert_any_call(
+                    'nfs', 'reconcile_client_pool', 'qux', 3)
+
+
+def test_nfs_enable_nfs_metrics_spec_roundtrip():
+    """Verify enable_nfs_metrics survives JSON serialization round-trip."""
+    from ceph.deployment.service_spec import ServiceSpec
+    spec = NFSServiceSpec(service_id="foo", enable_nfs_metrics=True)
+    json_data = spec.to_json()
+    assert json_data['spec']['enable_nfs_metrics'] is True
+
+    restored = ServiceSpec.from_json(json_data)
+    assert restored.enable_nfs_metrics is True
+
+    # Default (False) should not appear in serialized output
+    spec_default = NFSServiceSpec(service_id="bar")
+    json_default = spec_default.to_json()
+    assert 'enable_nfs_metrics' not in json_default.get('spec', {})
 
 
 def test_nfs_placement_count_per_host_rejected():
@@ -1146,3 +1818,157 @@ class TestNFSRadosCommandTimeout:
             if o['name'] == 'nfs_rados_command_timeout'
         )
         assert opt['type'] == 'secs'
+
+
+def test_nfs_get_dependencies_enable_nfs_metrics(cephadm_module: CephadmOrchestrator):
+    """enable_nfs_metrics is included in deps only when True."""
+    nfs_svc = service_registry.get_service('nfs')
+
+    default_spec = NFSServiceSpec(service_id='foo')
+    deps = nfs_svc.get_dependencies(cephadm_module, default_spec)
+    assert not any(d.startswith('enable_nfs_metrics:') for d in deps)
+
+    metrics_spec = NFSServiceSpec(service_id='foo', enable_nfs_metrics=True)
+    deps = nfs_svc.get_dependencies(cephadm_module, metrics_spec)
+    assert 'enable_nfs_metrics: True' in deps
+
+    step = nfs_svc.choose_next_action(
+        utils.Action.NO_ACTION,
+        'nfs',
+        metrics_spec,
+        curr_deps=deps,
+        last_deps=[],
+    )
+    assert step.action is utils.Action.REDEPLOY
+
+
+# ---------------------------------------------------------------------------
+# Tests for ceph_nodes dependency tracking and SIGHUP-based reconfig
+# (IBMCEPH-19447: CEPH_NODES_LIST not updated on existing NFS daemons)
+# ---------------------------------------------------------------------------
+
+@patch("cephadm.serve.CephadmServe._run_cephadm", MagicMock(side_effect=async_side_effect(('{}', '', 0))))
+def test_nfs_get_dependencies_includes_ceph_nodes(cephadm_module: CephadmOrchestrator):
+    """Test A: ceph_nodes appears in the dependency list and reflects
+    placement hosts.  Changing placement must change the dependency."""
+    nfs_svc = service_registry.get_service('nfs')
+
+    spec_2hosts = NFSServiceSpec(
+        service_id='foo',
+        placement=PlacementSpec(hosts=['host1', 'host2']),
+    )
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(with_host(cephadm_module, 'host1', addr='10.0.0.1'))
+        stack.enter_context(with_host(cephadm_module, 'host2', addr='10.0.0.2'))
+        stack.enter_context(with_host(cephadm_module, 'host3', addr='10.0.0.3'))
+
+        deps_2 = nfs_svc.get_dependencies(cephadm_module, spec_2hosts)
+        ceph_nodes_deps = [d for d in deps_2 if d.startswith('ceph_nodes:')]
+        assert len(ceph_nodes_deps) == 1
+        assert ceph_nodes_deps[0] == 'ceph_nodes:host1,host2'
+
+        # Expand placement to 3 hosts
+        spec_3hosts = NFSServiceSpec(
+            service_id='foo',
+            placement=PlacementSpec(hosts=['host1', 'host2', 'host3']),
+        )
+        deps_3 = nfs_svc.get_dependencies(cephadm_module, spec_3hosts)
+        ceph_nodes_deps_3 = [d for d in deps_3 if d.startswith('ceph_nodes:')]
+        assert len(ceph_nodes_deps_3) == 1
+        assert ceph_nodes_deps_3[0] == 'ceph_nodes:host1,host2,host3'
+
+        # The overall dependency lists must differ
+        assert deps_2 != deps_3
+
+
+@patch("cephadm.serve.CephadmServe._run_cephadm", MagicMock(side_effect=async_side_effect(('{}', '', 0))))
+def test_nfs_get_dependencies_ceph_nodes_is_sorted(cephadm_module: CephadmOrchestrator):
+    """Verify that ceph_nodes hostnames are sorted so the dependency is
+    deterministic regardless of placement host order."""
+    nfs_svc = service_registry.get_service('nfs')
+
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(with_host(cephadm_module, 'hostZ', addr='10.0.0.9'))
+        stack.enter_context(with_host(cephadm_module, 'hostA', addr='10.0.0.1'))
+
+        spec_za = NFSServiceSpec(
+            service_id='foo',
+            placement=PlacementSpec(hosts=['hostZ', 'hostA']),
+        )
+        spec_az = NFSServiceSpec(
+            service_id='foo',
+            placement=PlacementSpec(hosts=['hostA', 'hostZ']),
+        )
+        deps_za = nfs_svc.get_dependencies(cephadm_module, spec_za)
+        deps_az = nfs_svc.get_dependencies(cephadm_module, spec_az)
+        assert deps_za == deps_az
+        ceph_nodes_dep = [d for d in deps_za if d.startswith('ceph_nodes:')][0]
+        assert ceph_nodes_dep == 'ceph_nodes:hosta,hostz'
+
+
+def test_nfs_choose_next_action_ceph_nodes_only_sighup():
+    """Test B: When only ceph_nodes changed, the action must be RECONFIG
+    with skip_restart_for_reconfig=True and send_signal_to_daemon='SIGHUP'."""
+    nfs_svc = service_registry.get_service('nfs')
+    step = nfs_svc.choose_next_action(
+        utils.Action.NO_ACTION,
+        'nfs',
+        None,
+        curr_deps=['ceph_nodes:host1,host2,host3'],
+        last_deps=['ceph_nodes:host1,host2'],
+    )
+    assert step.action is utils.Action.RECONFIG
+    assert step.skip_restart_for_reconfig is True
+    assert step.send_signal_to_daemon == 'SIGHUP'
+
+
+def test_nfs_choose_next_action_ceph_nodes_plus_tls_redeploy():
+    """Test C: When ceph_nodes changed together with another dep that
+    requires redeploy (e.g. TLS), the result must remain REDEPLOY."""
+    nfs_svc = service_registry.get_service('nfs')
+    step = nfs_svc.choose_next_action(
+        utils.Action.NO_ACTION,
+        'nfs',
+        None,
+        curr_deps=[
+            'ceph_nodes:host1,host2,host3',
+            'tls_ktls: True',
+        ],
+        last_deps=[
+            'ceph_nodes:host1,host2',
+            'tls_ktls: False',
+        ],
+    )
+    assert step.action is utils.Action.REDEPLOY
+
+
+def test_nfs_choose_next_action_no_change():
+    """Test D: Unchanged dependencies must not trigger any action."""
+    nfs_svc = service_registry.get_service('nfs')
+    deps = ['ceph_nodes:host1,host2']
+    step = nfs_svc.choose_next_action(
+        utils.Action.NO_ACTION,
+        'nfs',
+        None,
+        curr_deps=deps,
+        last_deps=deps,
+    )
+    assert step.action is utils.Action.NO_ACTION
+    assert step.skip_restart_for_reconfig is False
+    assert step.send_signal_to_daemon is None
+
+
+def test_nfs_choose_next_action_placement_shrink_sighup():
+    """Test E: Shrinking placement (removing a node) must also trigger
+    the SIGHUP-based reconfig, not a redeploy."""
+    nfs_svc = service_registry.get_service('nfs')
+    step = nfs_svc.choose_next_action(
+        utils.Action.NO_ACTION,
+        'nfs',
+        None,
+        curr_deps=['ceph_nodes:host1,host2'],
+        last_deps=['ceph_nodes:host1,host2,host3'],
+    )
+    assert step.action is utils.Action.RECONFIG
+    assert step.skip_restart_for_reconfig is True
+    assert step.send_signal_to_daemon == 'SIGHUP'

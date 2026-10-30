@@ -8,11 +8,13 @@ from contextlib import contextmanager
 from functools import wraps
 from ipaddress import (
     IPv4Network,
+    IPv6Address,
     IPv6Network,
     ip_address,
     ip_interface,
     ip_network,
 )
+from urllib.parse import urlsplit
 from typing import (
     Any,
     Callable,
@@ -946,6 +948,7 @@ class ServiceSpec(object):
         'osd',
         'prometheus',
         'promtail',
+        'pushgateway',
         'alloy',
         'rbd-mirror',
         'rgw',
@@ -987,6 +990,7 @@ class ServiceSpec(object):
         'alertmanager': {'user_cert_allowed': False, 'scope': 'host', 'requires_ca_cert': False},
         'ceph-exporter': {'user_cert_allowed': False, 'scope': 'host', 'requires_ca_cert': False},
         'node-exporter': {'user_cert_allowed': False, 'scope': 'host', 'requires_ca_cert': False},
+        'pushgateway': {'user_cert_allowed': False, 'scope': 'host', 'requires_ca_cert': False},
         'node-proxy': {'user_cert_allowed': False, 'scope': 'host', 'requires_ca_cert': False},
         # 'loki'        : {'user_cert_allowed': False, 'scope': 'host'},
         # 'promtail'    : {'user_cert_allowed': False, 'scope': 'host'},
@@ -1021,6 +1025,7 @@ class ServiceSpec(object):
             'loki': MonitoringSpec,
             'promtail': MonitoringSpec,
             'alloy': MonitoringSpec,
+            'pushgateway': MonitoringSpec,
             'snmp-gateway': SNMPGatewaySpec,
             'node-proxy': NodeProxySpec,
             SMBSpec.service_type: SMBSpec,
@@ -1450,6 +1455,8 @@ yaml.add_representer(ServiceSpec, ServiceSpec.yaml_representer)
 class NFSServiceSpec(ServiceSpec):
     COLOCATION_PORT_FIELDS = ['data_port', 'monitoring_port', 'cluster_qos_port']
 
+    MAX_CLIENTS_PER_POOL = 64
+
     def __init__(self,
                  service_type: str = 'nfs',
                  service_id: Optional[str] = None,
@@ -1486,6 +1493,7 @@ class NFSServiceSpec(ServiceSpec):
                  tls_ciphers: Optional[str] = None,
                  colocation_ports: Optional[List[Dict[str, int]]] = None,
                  enable_nfsv3: bool = False,
+                 enable_nfs_metrics: bool = False,
                  enable_virtual_server: bool = False,
                  kmip_cert: Optional[str] = None,
                  kmip_key: Optional[str] = None,
@@ -1505,6 +1513,8 @@ class NFSServiceSpec(ServiceSpec):
                  grpc_client_cert: Optional[str] = None,
                  grpc_client_key: Optional[str] = None,
                  grpc_ca_cert: Optional[str] = None,
+                 mem_stats_disable: bool = False,
+                 clients_per_pool: Optional[int] = None,
                  ):
         assert service_type == 'nfs'
         super(NFSServiceSpec, self).__init__(
@@ -1534,6 +1544,7 @@ class NFSServiceSpec(ServiceSpec):
         self.cluster_qos_config = cluster_qos_config
         self.cluster_qos_port = cluster_qos_port
         self.enable_nfsv3 = enable_nfsv3
+        self.enable_nfs_metrics = enable_nfs_metrics
 
         # Ceph client object cache settings written to ganesha.conf CEPH block.
         # Disabled by default; enabling it increases Ganesha memory use.
@@ -1545,6 +1556,12 @@ class NFSServiceSpec(ServiceSpec):
         self.enable_cephfs_client_log = enable_cephfs_client_log
         self.cephfs_client_log_level = cephfs_client_log_level
         self.cephfs_client_log_dir = cephfs_client_log_dir
+        # Disables per-component memory-statistics capture in NFS_CORE_PARAM.
+        # Applied at daemon startup only; requires daemon restart to take effect.
+        self.mem_stats_disable = mem_stats_disable
+
+        # Max independent CephFS client handles Ganesha may use per filesystem.
+        self.clients_per_pool = clients_per_pool
 
         # colocation_ports is a list of port dicts for ADDITIONAL colocated daemons
         # The first daemon always uses port and monitoring_port from the spec
@@ -1724,6 +1741,16 @@ class NFSServiceSpec(ServiceSpec):
 
         # Validate client object cache fields
         verify_boolean(self.enable_client_object_cache, "enable_client_object_cache")
+        verify_boolean(self.mem_stats_disable, "mem_stats_disable")
+        if self.clients_per_pool is not None:
+            verify_int(self.clients_per_pool, "clients_per_pool")
+            if not 2 <= self.clients_per_pool <= self.MAX_CLIENTS_PER_POOL:
+                raise SpecValidationError(
+                    "Invalid NFS spec: clients_per_pool must be an integer between 2 "
+                    f"and {self.MAX_CLIENTS_PER_POOL} (NFS-Ganesha rejects a larger "
+                    "pool). Once an NFS cluster uses a pool this field can only "
+                    "be raised."
+                )
         cache_size = verify_size_with_units(
             self.client_object_cache_size, "client_object_cache_size"
         )
@@ -2201,6 +2228,7 @@ class NvmeofServiceSpec(ServiceSpec):
                  verify_nqns: Optional[bool] = True,
                  verify_keys: Optional[bool] = True,
                  verify_listener_ip: Optional[bool] = True,
+                 listener_network_masks: Optional[List[str]] = None,
                  allowed_consecutive_spdk_ping_failures: Optional[int] = 1,
                  spdk_ping_interval_in_seconds: Optional[float] = 2.0,
                  ping_spdk_under_lock: Optional[bool] = False,
@@ -2342,6 +2370,8 @@ class NvmeofServiceSpec(ServiceSpec):
         self.verify_keys = verify_keys
         #: ``verify_listener_ip`` enables verification of listener IP address
         self.verify_listener_ip = verify_listener_ip
+        #: ``listener_network_masks`` subnets for subsystems using use_conf_listener_network_masks
+        self.listener_network_masks = listener_network_masks
         #: ``abort_on_errors`` abort gateway in case of errors
         self.abort_on_errors = abort_on_errors
         #: ``abort_on_update_error`` abort gateway in case of an error during update
@@ -2687,6 +2717,12 @@ class NvmeofServiceSpec(ServiceSpec):
         verify_boolean(self.verify_nqns, "Verify NQNs")
         verify_boolean(self.verify_keys, "Verify Keys")
         verify_boolean(self.verify_listener_ip, "Verify listener IP address")
+        for subnet in (self.listener_network_masks or []):
+            try:
+                ip_network(subnet, strict=False)
+            except ValueError:
+                raise SpecValidationError(
+                    f'Invalid listener_network_masks: "{subnet}"')
         verify_boolean(self.log_files_enabled, "Log files enabled")
         verify_boolean(self.log_files_rotation_enabled, "Log files rotation enabled")
         verify_boolean(self.verbose_log_messages, "Verbose log messages")
@@ -3026,6 +3062,7 @@ class MgmtGatewaySpec(ServiceSpec):
                  extra_container_args: Optional[GeneralArgList] = None,
                  extra_entrypoint_args: Optional[GeneralArgList] = None,
                  custom_configs: Optional[List[CustomConfig]] = None,
+                 paver_endpoint: Optional[str] = None,
                  ):
         assert service_type == 'mgmt-gateway'
 
@@ -3070,6 +3107,11 @@ class MgmtGatewaySpec(ServiceSpec):
         #: Virtual IP address used for the management gateway in a high availability setup.
         self.virtual_ip = virtual_ip
         self.enable_health_check_endpoint = enable_health_check_endpoint
+        #: Address of the Paver appliance nginx in ip:port form (e.g. "127.0.0.1:8988").
+        #: NOTE: a loopback address only works when the appliance runs on the same
+        #: host as every mgmt-gateway daemon.  With multiple replicas or virtual_ip,
+        #: use the appliance's routable IP (e.g. "192.168.100.100:8988").
+        self.paver_endpoint = paver_endpoint
 
     def get_port_start(self) -> List[int]:
         ports = []
@@ -3082,6 +3124,7 @@ class MgmtGatewaySpec(ServiceSpec):
     def validate(self) -> None:
         super(MgmtGatewaySpec, self).validate()
         validate_port(self.port, 'port')
+        self._validate_paver_endpoint(self.paver_endpoint)
         self._validate_certificate(self.ssl_cert, "ssl_cert")
         self._validate_private_key(self.ssl_key, "ssl_key")
         self._validate_boolean_switch(self.ssl_prefer_server_ciphers, "ssl_prefer_server_ciphers")
@@ -3092,6 +3135,42 @@ class MgmtGatewaySpec(ServiceSpec):
         self._validate_boolean_switch(self.ssl_stapling, "ssl_stapling")
         self._validate_boolean_switch(self.ssl_stapling_verify, "ssl_stapling_verify")
         self._validate_ssl_protocols(self.ssl_protocols)
+
+    def _validate_paver_endpoint(self, endpoint: Optional[str]) -> None:
+        """Validate an 'ip:port' paver endpoint (IPv4 or bracketed IPv6)."""
+        if endpoint is None:
+            return
+
+        def _err(reason: str) -> SpecValidationError:
+            return SpecValidationError(
+                f"Invalid paver_endpoint '{endpoint}': {reason} "
+                f"(e.g. '10.0.0.5:8988' or '[fd00::5]:8988')."
+            )
+
+        if not isinstance(endpoint, str) or not endpoint.isascii():
+            raise _err('must be an ASCII string in ip:port form')
+        if '://' in endpoint:
+            raise _err('must be ip:port only, without a scheme')
+
+        try:
+            parts = urlsplit(f'http://{endpoint}')
+            port = parts.port
+        except ValueError:
+            raise _err('malformed address or port (IPv6 addresses must be bracketed)')
+
+        # reject anything urlsplit would silently drop or strip (path, query, '@', whitespace)
+        if parts.netloc != endpoint or '@' in endpoint:
+            raise _err('must be ip:port only')
+        if not parts.hostname or port is None:
+            raise _err('must be in ip:port form')
+        validate_port(port, 'paver_endpoint port')
+
+        try:
+            ip = ip_address(parts.hostname)
+        except ValueError:
+            raise _err('address must be an IPv4 address or a bracketed IPv6 address')
+        if isinstance(ip, IPv6Address) and ip.scope_id:
+            raise _err('IPv6 zone IDs (e.g. %eth0) are not supported')
 
     def _validate_certificate(self, cert: Optional[str], name: str) -> None:
         if cert is not None and not isinstance(cert, str):
@@ -3532,7 +3611,7 @@ class MonitoringSpec(ServiceSpec):
                  custom_configs: Optional[List[CustomConfig]] = None,
                  ):
         assert service_type in ['grafana', 'node-exporter', 'prometheus', 'alertmanager',
-                                'loki', 'alloy', 'promtail']
+                                'loki', 'alloy', 'promtail', 'pushgateway']
 
         super(MonitoringSpec, self).__init__(
             service_type, service_id,
@@ -3561,7 +3640,8 @@ class MonitoringSpec(ServiceSpec):
                     'grafana': 3000,
                     'loki': 3100,
                     'alloy': 9080,
-                    'promtail': 9080}[self.service_type]
+                    'promtail': 9080,
+                    'pushgateway': 9091}[self.service_type]
 
 
 yaml.add_representer(MonitoringSpec, ServiceSpec.yaml_representer)

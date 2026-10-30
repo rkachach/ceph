@@ -129,6 +129,15 @@ class Options(object):
     STORAGE_INSIGHTS_REMIND_LATER_ON = Setting('', [str])
     OBJECT_BROWSER_IMAGE = Setting('cp.icr.io/cp/ibm-ceph/object-browser:1.2.0', [str])
 
+    # Paver (AI assistant) settings
+    # Base URL of the Paver appliance, e.g. https://paver.example.com
+    PAVER_URL = Setting('', [str])
+    # Base URL of the OIDC provider used for token exchange.
+    PAVER_OIDC_URL = Setting('', [str])
+    # Paver UI version string, e.g. 1.39.0. Used to build the Module Federation
+    # manifest URL: /cai/api/ai/<version>/mf-manifest.json
+    PAVER_MANIFEST_VERSION = Setting('', [str])
+
     @staticmethod
     def has_default_value(name):
         return getattr(Settings, name, None) is None or \

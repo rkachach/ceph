@@ -5,6 +5,7 @@
    @if(notificationService.panelState$ | async; as isNotifPanelOpen) {
   <cd-notification-panel></cd-notification-panel>
    }
+  <cd-paver-panel></cd-paver-panel>
   <!-- ************************ -->
   <!-- HEADER                   -->
   <!-- ************************ -->
@@ -40,6 +41,7 @@
            (click)="toggleSidebar()">
         <cd-notifications></cd-notifications>
       </div>
+      <cd-paver-launch-button></cd-paver-launch-button>
       <div class="cds--btn cds--btn--icon-only cds--header__action">
         <cd-dashboard-help></cd-dashboard-help>
       </div>
