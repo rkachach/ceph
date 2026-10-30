@@ -157,13 +157,11 @@
   >
     <!-- HEALTH CHECKS -->
     @if (vm?.incidents > 0) {
-      <div class="overview-health-card-tab">
-        <div class="cds-mb-1">
-          <cd-icon
-            type="incidentReporter"
-            [ngClass]="colorClass"
-          ></cd-icon>
-        </div>
+      <div>
+        <cd-icon
+          type="incidentReporter"
+          [ngClass]="colorClass"
+        ></cd-icon>
         <cds-tooltip-definition
           [highContrast]="true"
           [openOnHover]="true"
