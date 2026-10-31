@@ -7,7 +7,7 @@ import { DeleteConfirmationModalComponent } from '~/app/shared/components/delete
 import { FormModalComponent } from '~/app/shared/components/form-modal/form-modal.component';
 import { SelectMessages } from '~/app/shared/components/select/select-messages.model';
 import { ActionLabelsI18n } from '~/app/shared/constants/app.constants';
-import { HostService } from '~/app/shared/api/host.service';
+import { HostService, HostModalRef } from '~/app/shared/api/host.service';
 import { ModalCdsService } from '~/app/shared/services/modal-cds.service';
 import { NotificationService } from '~/app/shared/services/notification.service';
 import { TaskWrapperService } from '~/app/shared/services/task-wrapper.service';
@@ -19,8 +19,6 @@ interface HostLabelOption {
   content: string;
   selected: boolean;
 }
-
-type HostModalRef = ReturnType<ModalCdsService['show']>;
 
 @Injectable({
   providedIn: 'root'

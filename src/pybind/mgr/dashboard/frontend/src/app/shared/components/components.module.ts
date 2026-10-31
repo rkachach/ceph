@@ -43,7 +43,11 @@ import {
   TagModule,
   LinkModule,
   LayerModule,
-  ThemeModule
+  ThemeModule,
+  MenuButtonModule,
+  ContextMenuModule,
+  BreadcrumbModule,
+  SkeletonModule
 } from 'carbon-components-angular';
 import EditIcon from '@carbon/icons/es/edit/16';
 import CodeIcon from '@carbon/icons/es/code/16';
@@ -145,6 +149,7 @@ import Temperature16 from '@carbon/icons/es/temperature/16';
 
 import { TearsheetStepComponent } from './tearsheet-step/tearsheet-step.component';
 import { PageHeaderComponent } from './page-header/page-header.component';
+import { PageHeaderResourceComponent } from './page-header-resource/page-header-resource.component';
 import { SidebarLayoutComponent } from './sidebar-layout/sidebar-layout.component';
 import { NumberWithUnitComponent } from './number-with-unit/number-with-unit.component';
 import { ProductiveCardComponent } from './productive-card/productive-card.component';
@@ -154,6 +159,7 @@ import { StorageInsightsModalComponent } from './storage-insights-modal/storage-
 import { StorageInsightsNotificationComponent } from './storage-insights-notification/storage-insights-notification.component';
 import { CallHomeConnectionInfoComponent } from './call-home-connection-info/call-home-connection-info.component';
 import { CallHomeConnectivityStatusComponent } from './call-home-connectivity-status/call-home-connectivity-status.component';
+import { OverviewComponent } from './resource-overview-card/resource-overview-card.component';
 
 @NgModule({
   imports: [
@@ -202,7 +208,11 @@ import { CallHomeConnectivityStatusComponent } from './call-home-connectivity-st
     TagModule,
     LinkModule,
     LayerModule,
-    ThemeModule
+    ThemeModule,
+    MenuButtonModule,
+    ContextMenuModule,
+    BreadcrumbModule,
+    SkeletonModule
   ],
   declarations: [
     SparklineComponent,
@@ -252,6 +262,7 @@ import { CallHomeConnectivityStatusComponent } from './call-home-connectivity-st
     TearsheetStepComponent,
     PageHeaderComponent,
     ClickableTileComponent,
+    PageHeaderResourceComponent,
     SidebarLayoutComponent,
     NumberWithUnitComponent,
     CallHomeModalComponent,
@@ -259,7 +270,8 @@ import { CallHomeConnectivityStatusComponent } from './call-home-connectivity-st
     StorageInsightsModalComponent,
     StorageInsightsNotificationComponent,
     CallHomeConnectionInfoComponent,
-    CallHomeConnectivityStatusComponent
+    CallHomeConnectivityStatusComponent,
+    OverviewComponent
   ],
   providers: [provideCharts(withDefaultRegisterables())],
   exports: [
@@ -305,6 +317,7 @@ import { CallHomeConnectivityStatusComponent } from './call-home-connectivity-st
     TearsheetStepComponent,
     PageHeaderComponent,
     ClickableTileComponent,
+    PageHeaderResourceComponent,
     SidebarLayoutComponent,
     NumberWithUnitComponent,
     ProductiveCardComponent,
@@ -312,7 +325,8 @@ import { CallHomeConnectivityStatusComponent } from './call-home-connectivity-st
     CallHomeNotificationComponent,
     StorageInsightsNotificationComponent,
     CallHomeConnectionInfoComponent,
-    CallHomeConnectivityStatusComponent
+    CallHomeConnectivityStatusComponent,
+    OverviewComponent
   ]
 })
 export class ComponentsModule {

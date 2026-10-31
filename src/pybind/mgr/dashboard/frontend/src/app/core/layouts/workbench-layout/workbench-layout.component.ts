@@ -36,6 +36,7 @@ export class WorkbenchLayoutComponent implements OnInit, OnDestroy {
   pageHeaderTitle: string | null = null;
   pageHeaderSubtitle: string | null = null;
   pageHeaderDescription: string | null = null;
+  showBreadcrumbsLayout = true;
   enabledFeature$: Observable<FeatureTogglesMap>;
   pageHeaderHidden = false;
 
@@ -132,6 +133,9 @@ export class WorkbenchLayoutComponent implements OnInit, OnDestroy {
     while (route?.firstChild) {
       route = route.firstChild;
     }
+    this.showBreadcrumbsLayout = !route?.pathFromRoot.some(
+      (snapshot) => snapshot.routeConfig?.data?.['showBreadcrumbsLayout'] === false
+    );
 
     const hiddenRoute = this.findRouteWithData(route, 'pageHeaderHidden');
     if (hiddenRoute?.routeConfig?.data?.['pageHeaderHidden']) {

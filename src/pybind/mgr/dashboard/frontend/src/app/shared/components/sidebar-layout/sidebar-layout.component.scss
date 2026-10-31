@@ -31,6 +31,11 @@
 
 .sidebar-layout-main {
   margin-left: layout.rem(272px);
+  padding-bottom: var(--cds-spacing-07);
+
+  &.no-sidebar {
+    margin-left: var(--cds-spacing-05);
+  }
 
   .cds--table-toolbar {
     background-color: var(--cds-layer-03);
@@ -43,8 +48,4 @@
   .cds--pagination {
     background-color: var(--cds-layer-03);
   }
-}
-
-.sidebar-header {
-  padding-left: var(--cds-spacing-05);
 }

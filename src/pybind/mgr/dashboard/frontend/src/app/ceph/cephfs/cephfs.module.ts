@@ -10,8 +10,8 @@ import {
   NgbTypeaheadModule
 } from '@ng-bootstrap/ng-bootstrap';
 import { provideCharts, withDefaultRegisterables, BaseChartDirective } from 'ng2-charts';
+import { RouterModule } from '@angular/router';
 
-import { AppRoutingModule } from '~/app/app-routing.module';
 import { SharedModule } from '~/app/shared/shared.module';
 import { CephfsChartComponent } from './cephfs-chart/cephfs-chart.component';
 import { CephfsClientsComponent } from './cephfs-clients/cephfs-clients.component';
@@ -92,7 +92,7 @@ import Warning24 from '@carbon/icons/es/warning/24';
   imports: [
     CommonModule,
     SharedModule,
-    AppRoutingModule,
+    RouterModule,
     TreeviewModule,
     NgbNavModule,
     FormsModule,
