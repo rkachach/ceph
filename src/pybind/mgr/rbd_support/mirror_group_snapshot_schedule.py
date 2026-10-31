@@ -58,7 +58,7 @@ class GroupCreateSnapshotRequests:
     def add(self, pool_id: str, namespace: str, group_id: str) -> None:
         group_spec = GroupSpec(pool_id, namespace, group_id)
 
-        self.log.debug("GroupCreateSnapshotRequests.add: {}/{}/{}".format(
+        self.log.info("GroupCreateSnapshotRequests.add: {}/{}/{}".format(
             pool_id, namespace, group_id))
 
         max_concurrent = self.handler.module.get_localized_module_option(
@@ -214,7 +214,7 @@ class GroupCreateSnapshotRequests:
     def finish(self, group_spec: GroupSpec) -> None:
         pool_id, namespace, group_id = group_spec
 
-        self.log.debug("GroupCreateSnapshotRequests.finish: {}/{}/{}".format(
+        self.log.info("GroupCreateSnapshotRequests.finish: {}/{}/{}".format(
             pool_id, namespace, group_id))
 
         self.put_ioctx(group_spec)
@@ -317,7 +317,7 @@ class MirrorGroupSnapshotScheduleHandler:
         self.log.debug("MirrorGroupSnapshotScheduleHandler: queue is initialized")
 
     def load_schedules(self) -> None:
-        self.log.info("MirrorGroupSnapshotScheduleHandler: load_schedules")
+        self.log.debug("MirrorGroupSnapshotScheduleHandler: load_schedules")
         self.schedules.load(namespace_validator, group_validator=group_validator)
 
     def refresh_groups(self) -> float:
