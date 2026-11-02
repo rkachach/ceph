@@ -1760,8 +1760,8 @@ class CephadmServe:
                         deps,
                         last_deps,
                     )
-                    # convert back to legacy str type
-                    action = str(_step.action)
+                    # str(Enum) is "Action.REDEPLOY" on this Python, not the value
+                    action = str(_step.action.value)
                 skip_restart_for_reconfig = _step.skip_restart_for_reconfig
                 send_signal_to_daemon = _step.send_signal_to_daemon
             action = _ceph_service_next_action(
