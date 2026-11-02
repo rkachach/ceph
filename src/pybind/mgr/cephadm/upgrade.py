@@ -20,7 +20,6 @@ from cephadm.utils import (
     CEPH_UPGRADE_ORDER,
     CEPH_TYPES,
     CEPH_IMAGE_TYPES,
-    INGRESS_TYPES,
     NON_CEPH_IMAGE_TYPES,
     MONITORING_STACK_TYPES,
     GATEWAY_TYPES,
@@ -31,6 +30,7 @@ from cephadm.utils import (
     allowed_ciphers_are_aes256k_only,
     auth_allowed_cipher_names_from_mon_map,
     auth_service_cipher_name_from_mon_map,
+    SUPPORTED_UPGRADE_DAEMON_TYPE_FILTER_TYPES,
 )
 from cephadm.ssh import HostConnectionError
 from orchestrator import OrchestratorError, DaemonDescription, DaemonDescriptionStatus, daemon_type_to_service
@@ -630,13 +630,13 @@ class CephadmUpgrade:
         for d in daemons:
             if not d.daemon_type:
                 continue
-            if d.daemon_type in INGRESS_TYPES:
-                completed = any(dig in self.upgrade_state.target_digests
-                                for dig in (d.deployed_by or []))
+            if d.daemon_type in NON_CEPH_IMAGE_TYPES:
+                upgraded = any(dig in self.upgrade_state.target_digests
+                               for dig in (d.deployed_by or []))
             else:
-                completed = any(dig in self.upgrade_state.target_digests
-                                for dig in (d.container_image_digests or []))
-            completed_daemons.append((d.daemon_type, completed))
+                upgraded = any(dig in self.upgrade_state.target_digests
+                               for dig in (d.container_image_digests or []))
+            completed_daemons.append((d.daemon_type, upgraded))
 
         done = len([True for completion in completed_daemons if completion[1]])
 
@@ -1330,8 +1330,14 @@ class CephadmUpgrade:
         # what we need to do here is build a list of daemons that must already be upgraded
         # in order for the user's selection of daemons to upgrade to be valid. for example,
         # if they say --daemon-types 'osd,mds' but mons have not been upgraded, we block.
+        # We include NON_CEPH_IMAGE_TYPES that are supported as --daemon-types filter
+        # targets (e.g. nvmeof) so ordering is validated between them and other types.
+        # Types that are NOT supported filter targets (monitoring, mgmt-gateway) are
+        # excluded as they only need redeploying and don't participate in ordering checks.
+        non_filter_types = [t for t in NON_CEPH_IMAGE_TYPES
+                            if t not in SUPPORTED_UPGRADE_DAEMON_TYPE_FILTER_TYPES]
         daemons = [d for d in self.mgr.cache.get_daemons(
-        ) if d.daemon_type not in NON_CEPH_IMAGE_TYPES]
+        ) if d.daemon_type not in non_filter_types]
         err_msg_base = 'Cannot start upgrade. '
         # "dtypes" will later be filled in with the types of daemons that will be upgraded with the given parameters
         dtypes = []
@@ -2461,15 +2467,24 @@ class CephadmUpgrade:
         counted_daemons: List[Tuple[DaemonDescription, bool]] = []
         if self.upgrade_state.remaining_count is not None:
             needs_actual_upgrade = [d for d in to_upgrade if not d[1]]
-            needs_deployer_upgrade = [d for d in to_upgrade if d[1]]
-            if not needs_deployer_upgrade and needs_actual_upgrade and self.upgrade_state.remaining_count <= 0:
+            # NON_CEPH_IMAGE_TYPES that are supported as --daemon-types targets
+            # (e.g. nvmeof) get real upgrades via redeploy and must count
+            # toward the --limit quota.
+            needs_counted_redeploy = [d for d in to_upgrade if d[1]
+                                      and d[0].daemon_type in SUPPORTED_UPGRADE_DAEMON_TYPE_FILTER_TYPES
+                                      and d[0].daemon_type not in CEPH_IMAGE_TYPES]
+            needs_uncounted_redeploy = [d for d in to_upgrade if d[1]
+                                        and not (d[0].daemon_type in SUPPORTED_UPGRADE_DAEMON_TYPE_FILTER_TYPES
+                                                 and d[0].daemon_type not in CEPH_IMAGE_TYPES)]
+            all_counted = needs_actual_upgrade + needs_counted_redeploy
+            if not needs_uncounted_redeploy and all_counted and self.upgrade_state.remaining_count <= 0:
                 self.mgr.log.info(
                     f'Hit upgrade limit of {self.upgrade_state.total_count}. Stopping upgrade')
                 return
-            if len(needs_actual_upgrade) > self.upgrade_state.remaining_count:
-                needs_actual_upgrade = needs_actual_upgrade[:self.upgrade_state.remaining_count]
-            counted_daemons = needs_actual_upgrade
-            to_upgrade = needs_actual_upgrade + needs_deployer_upgrade
+            if len(all_counted) > self.upgrade_state.remaining_count:
+                all_counted = all_counted[:self.upgrade_state.remaining_count]
+            counted_daemons = all_counted
+            to_upgrade = all_counted + needs_uncounted_redeploy
 
         hosts = list(set([d[0].hostname for d in to_upgrade if d[0].hostname is not None]))
         for host in hosts:
@@ -3105,10 +3120,14 @@ class CephadmUpgrade:
                 # we hit our limit and should end the upgrade
                 # except for cases where we only need to redeploy, but not actually upgrade
                 # the image (which we don't count towards our limit). This case only occurs with mgr
-                # and monitoring stack daemons. Additionally, this case is only valid if
+                # and monitoring/mgmt-gateway daemons. Additionally, this case is only valid if
                 # the active mgr is already upgraded.
+                # NON_CEPH_IMAGE_TYPES that are supported as --daemon-types targets
+                # (e.g. nvmeof) get real upgrades and must respect the limit.
+                redeploy_only_types = [t for t in NON_CEPH_IMAGE_TYPES
+                                       if t not in SUPPORTED_UPGRADE_DAEMON_TYPE_FILTER_TYPES]
                 if any(d in target_digests for d in self.mgr.get_active_mgr_digests()):
-                    if daemon_type not in NON_CEPH_IMAGE_TYPES and daemon_type != 'mgr':
+                    if daemon_type not in redeploy_only_types and daemon_type != 'mgr':
                         continue
                 else:
                     self._mark_upgrade_complete(target_digests, target_image)
