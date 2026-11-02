@@ -423,6 +423,10 @@ class NFSService(CephService):
         if nfs_spec.clients_per_pool is not None:
             deps.append(f'clients_per_pool: {nfs_spec.clients_per_pool}')
 
+        # NFS-Ganesha server file logging (opt-in via spec)
+        if nfs_spec.log_to_file:
+            deps.append('log_to_file: True')
+
         parent_deps = super().get_dependencies(mgr, spec, daemon_type)
         return sorted(deps + parent_deps)
 
@@ -710,6 +714,7 @@ class NFSService(CephService):
                 'keyring': rgw_keyring,
             }
             config['enable_rdma'] = spec.enable_rdma
+            config['log_to_file'] = spec.log_to_file
             logger.debug('Generated cephadm config-json: %s' % config)
             return config
 
