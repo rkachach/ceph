@@ -3,7 +3,7 @@ import pytest
 from unittest.mock import patch, MagicMock
 
 from orchestrator import OrchestratorError
-from cephadm.services.cephadmservice import RgwService
+from cephadm.services.cephadmservice import CephadmDaemonDeploySpec, RgwService
 from cephadm.services.service_registry import service_registry
 from cephadm.module import CephadmOrchestrator
 from ceph.deployment.service_spec import RGWSpec, CertificateSource, PlacementSpec
@@ -716,3 +716,163 @@ class TestRGWService:
         deps1 = RgwService.get_dependencies(mgr, spec)
         deps2 = RgwService.get_dependencies(mgr, spec)
         assert deps1 == deps2
+
+    @patch("cephadm.serve.CephadmServe._run_cephadm", _run_cephadm('{}'))
+    @patch("cephadm.services.cephadmservice.RgwService._get_pushgateway_url",
+           return_value='http://host1:9091')
+    @patch("cephadm.services.cephadmservice.RgwService._elected_metrics_push_daemon",
+           return_value='rgw.foo.host1.0')
+    def test_rgw_metrics_push_config(self, _mock_elected, _mock_pg_url,
+                                     cephadm_module: CephadmOrchestrator):
+        with with_host(cephadm_module, 'host1'):
+            s = RGWSpec(service_id='foo',
+                        rgw_realm='realm',
+                        rgw_zone='zone',
+                        metrics_push_enabled=True,
+                        metrics_push_interval=1800,
+                        metrics_push_timeout=120)
+            with with_service(cephadm_module, s):
+                svc = service_registry.get_service('rgw')
+                daemon_spec = svc.prepare_create(CephadmDaemonDeploySpec(
+                    host='host1',
+                    daemon_type='rgw',
+                    daemon_id='foo.host1.0',
+                    service_name=s.service_name(),
+                    ports=[80],
+                    ip=None,
+                ))
+                mp = daemon_spec.final_config.get('metrics_push')
+                assert mp is not None
+                assert mp['interval'] == 1800
+                assert mp['timeout'] == 120
+                assert mp['zone_name'] == 'zone'
+                assert mp['pushgateway_url'] == 'http://host1:9091'
+                assert daemon_spec.final_config.get('metrics_push_cleanup') is None
+                assert daemon_spec.final_config.get('metrics_push_target') is None
+
+    @patch("cephadm.serve.CephadmServe._run_cephadm", _run_cephadm('{}'))
+    @patch("cephadm.services.cephadmservice.RgwService._get_pushgateway_url",
+           return_value='')
+    @patch("cephadm.services.cephadmservice.RgwService._elected_metrics_push_daemon",
+           return_value='rgw.foo.host1.0')
+    def test_rgw_metrics_push_no_pushgateway(self, _mock_elected, _mock_pg_url,
+                                             cephadm_module: CephadmOrchestrator):
+        with with_host(cephadm_module, 'host1'):
+            s = RGWSpec(service_id='foo',
+                        rgw_realm='realm',
+                        rgw_zone='zone',
+                        metrics_push_enabled=True)
+            with with_service(cephadm_module, s):
+                svc = service_registry.get_service('rgw')
+                daemon_spec = svc.prepare_create(CephadmDaemonDeploySpec(
+                    host='host1',
+                    daemon_type='rgw',
+                    daemon_id='foo.host1.0',
+                    service_name=s.service_name(),
+                    ports=[80],
+                    ip=None,
+                ))
+                assert daemon_spec.final_config.get('metrics_push') is None
+                assert daemon_spec.final_config.get('metrics_push_target') is None
+                assert daemon_spec.final_config.get('metrics_push_cleanup') is None
+
+    @patch("cephadm.serve.CephadmServe._run_cephadm", _run_cephadm('{}'))
+    @patch("cephadm.services.cephadmservice.RgwService._get_pushgateway_url",
+           return_value='http://host1:9091')
+    def test_rgw_metrics_push_election_only_elected_gets_config(
+        self, _mock_pg_url, cephadm_module: CephadmOrchestrator
+    ):
+        with with_host(cephadm_module, 'host1'):
+            s = RGWSpec(service_id='foo',
+                        rgw_realm='realm',
+                        rgw_zone='zone',
+                        metrics_push_enabled=True,
+                        placement=PlacementSpec(count=2))
+            with with_service(cephadm_module, s):
+                d1 = MagicMock()
+                d1.name.return_value = 'rgw.foo.host1.aaa'
+                d2 = MagicMock()
+                d2.name.return_value = 'rgw.foo.host1.zzz'
+                svc = service_registry.get_service('rgw')
+                with patch.object(cephadm_module.cache,
+                                  'get_daemons_by_service',
+                                  return_value=[d2, d1]):
+                    elected_spec = svc.prepare_create(CephadmDaemonDeploySpec(
+                        host='host1',
+                        daemon_type='rgw',
+                        daemon_id='foo.host1.aaa',
+                        service_name=s.service_name(),
+                        ports=[80],
+                        ip=None,
+                    ))
+                    other_spec = svc.prepare_create(CephadmDaemonDeploySpec(
+                        host='host1',
+                        daemon_type='rgw',
+                        daemon_id='foo.host1.zzz',
+                        service_name=s.service_name(),
+                        ports=[80],
+                        ip=None,
+                    ))
+                    assert elected_spec.final_config.get('metrics_push') is not None
+                    assert other_spec.final_config.get('metrics_push') is None
+                    assert other_spec.final_config.get('metrics_push_target') == {
+                        'pushgateway_url': 'http://host1:9091',
+                        'zone_name': 'zone',
+                    }
+                    assert not other_spec.final_config.get('metrics_push_cleanup')
+
+    @patch("cephadm.serve.CephadmServe._run_cephadm", _run_cephadm('{}'))
+    def test_rgw_metrics_push_disabled_requests_cleanup(
+        self, cephadm_module: CephadmOrchestrator
+    ):
+        with with_host(cephadm_module, 'host1'):
+            s = RGWSpec(service_id='foo',
+                        rgw_realm='realm',
+                        rgw_zone='zone',
+                        metrics_push_enabled=False)
+            with with_service(cephadm_module, s):
+                svc = service_registry.get_service('rgw')
+                daemon_spec = svc.prepare_create(CephadmDaemonDeploySpec(
+                    host='host1',
+                    daemon_type='rgw',
+                    daemon_id='foo.host1.0',
+                    service_name=s.service_name(),
+                    ports=[80],
+                    ip=None,
+                ))
+                assert daemon_spec.final_config.get('metrics_push') is None
+                assert daemon_spec.final_config.get('metrics_push_target') is None
+                assert daemon_spec.final_config.get('metrics_push_cleanup') is True
+
+
+def test_rgw_metrics_push_elected_name_in_deps():
+    spec = RGWSpec(service_id='foo',
+                   metrics_push_enabled=True,
+                   metrics_push_interval=3600)
+    d1 = MagicMock()
+    d1.name.return_value = 'rgw.foo.host1.aaa'
+    d2 = MagicMock()
+    d2.name.return_value = 'rgw.foo.host1.zzz'
+    mgr = MagicMock()
+    mgr._get_security_config.return_value = (False, False, None)
+    mgr.cache.get_daemons_by_type.return_value = []
+    mgr.cache.get_daemons_by_service.return_value = [d2, d1]
+    deps = RgwService.get_dependencies(mgr, spec, 'rgw')
+    elected_deps = [d for d in deps if d.startswith('metrics_push_elected:')]
+    assert elected_deps == ['metrics_push_elected:rgw.foo.host1.aaa']
+
+
+def test_rgw_metrics_push_pushgateway_starting_still_yields_url():
+    from orchestrator import DaemonDescriptionStatus
+    pg_daemon = MagicMock()
+    pg_daemon.name.return_value = 'pushgateway.host1.abc'
+    pg_daemon.hostname = 'host1'
+    pg_daemon.ip = '10.0.0.1'
+    pg_daemon.ports = [9091]
+    pg_daemon.status = DaemonDescriptionStatus.starting
+    mgr = MagicMock()
+    mgr.cache.get_daemons_by_type.return_value = [pg_daemon]
+    mgr._get_security_config.return_value = (False, False, None)
+    svc = RgwService.__new__(RgwService)
+    svc.mgr = mgr
+    assert svc._get_pushgateway_url() == 'http://10.0.0.1:9091'

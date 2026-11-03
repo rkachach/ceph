@@ -1946,6 +1946,9 @@ class RGWSpec(ServiceSpec):
                  rgw_exit_timeout_secs: int = 120,
                  qat: Optional[Dict[str, str]] = None,
                  d3n_cache: Optional[Dict[str, Any]] = None,
+                 metrics_push_enabled: Optional[bool] = None,
+                 metrics_push_interval: Optional[int] = None,
+                 metrics_push_timeout: Optional[int] = None,
                  concentrator: Optional[str] = None,
                  concentrator_frontend_port: Optional[int] = None,
                  concentrator_monitor_port: Optional[int] = None,
@@ -2036,6 +2039,13 @@ class RGWSpec(ServiceSpec):
         #: RGW ports on the same host can share a port if
         #: so_reuseport=1 is set in the frontend config
         self.allow_port_reuse = allow_port_reuse
+
+        # Enable periodic push of per-bucket/per-user usage metrics to pushgateway
+        self.metrics_push_enabled = metrics_push_enabled
+        # How often (in seconds) the metrics push job runs (default: 3600 = 1 hour)
+        self.metrics_push_interval = metrics_push_interval
+        # Max time (in seconds) the job can run before being killed (default: 300)
+        self.metrics_push_timeout = metrics_push_timeout
 
     def get_port_start(self) -> List[int]:
         ports = self.get_port()
@@ -2157,6 +2167,17 @@ class RGWSpec(ServiceSpec):
         if self.concentrator is not None and self.concentrator not in valid_concentrators:
             raise SpecValidationError(f'Invalid concentrator {self.concentrator}. Valid '
                                       f'concentrators are {valid_concentrators}')
+        
+        verify_boolean(self.metrics_push_enabled, 'metrics_push_enabled')
+        verify_int(self.metrics_push_interval, 'metrics_push_interval')
+        verify_int(self.metrics_push_timeout, 'metrics_push_timeout')
+        if self.metrics_push_enabled:
+            if self.metrics_push_interval is not None and self.metrics_push_interval < 60:
+                raise SpecValidationError(
+                    'metrics_push_interval must be at least 60 seconds')
+            if self.metrics_push_timeout is not None and self.metrics_push_timeout < 30:
+                raise SpecValidationError(
+                    'metrics_push_timeout must be at least 30 seconds')
 
         if not self.concentrator:
             set_concentrator_attrs: List[str] = []

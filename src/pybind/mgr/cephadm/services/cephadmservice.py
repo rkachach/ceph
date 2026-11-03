@@ -1601,6 +1601,26 @@ class RgwService(CephService):
             frontend_parts.append(f'allow_port_reuse={rgw_spec.allow_port_reuse}')
             deps.append(f'frontend:{utils.md5_hash(str(frontend_parts))}')
 
+        # Reconfigure when the pushgateway address, interval, timeout, zone,
+        # or elected daemon changes. Skip daemon status so a pushgateway
+        # restart does not redeploy RGW.
+        if getattr(rgw_spec, 'metrics_push_enabled', False):
+            security_enabled, mgmt_gw_enabled, _ = mgr._get_security_config()
+            deps.append(f'security_enabled:{security_enabled}')
+            deps.append(f'metrics_push_interval:{rgw_spec.metrics_push_interval or 3600}')
+            deps.append(f'metrics_push_timeout:{rgw_spec.metrics_push_timeout or 300}')
+            deps.append(f'metrics_push_zone_name:{rgw_spec.rgw_zone or ""}')
+            for dd in mgr.cache.get_daemons_by_type('pushgateway'):
+                host = dd.ip or (
+                    mgr.inventory.get_addr(dd.hostname) if dd.hostname else ''
+                )
+                port = dd.ports[0] if dd.ports else 9091
+                deps.append(f'{dd.name()}:{host}:{port}')
+            deps.append(f'mgmt_gw_enabled:{mgmt_gw_enabled}')
+            elected = cls._elected_metrics_push_daemon(mgr, rgw_spec)
+            if elected:
+                deps.append(f'metrics_push_elected:{elected}')
+
         parent_deps = super().get_dependencies(mgr, spec, daemon_type)
         return sorted(deps + parent_deps)
 
@@ -1928,6 +1948,49 @@ class RgwService(CephService):
                 'value': str(size),
             })
 
+        if spec.metrics_push_enabled:
+            elected = self._elected_metrics_push_daemon(self.mgr, spec)
+            pushgateway_url = self._get_pushgateway_url()
+            zone_name = spec.rgw_zone or ''
+            if elected and daemon_spec.name() == elected:
+                if pushgateway_url:
+                    metrics_push_config: Dict[str, Any] = {
+                        'pushgateway_url': pushgateway_url,
+                        'zone_name': zone_name,
+                        'interval': spec.metrics_push_interval or 3600,
+                        'timeout': spec.metrics_push_timeout or 300,
+                    }
+                    security_enabled, _, _ = self.mgr._get_security_config()
+                    if security_enabled:
+                        metrics_push_config['root_cert'] = self.mgr.cert_mgr.get_root_ca()
+                        self.mgr.cert_mgr.register_self_signed_cert_key_pair(
+                            spec.service_name(), 'metrics_push')
+                        tls_pair = self.get_self_signed_certificates_with_label(
+                            spec, daemon_spec, 'metrics_push')
+                        metrics_push_config['client_cert'] = tls_pair.cert
+                        metrics_push_config['client_key'] = tls_pair.key
+                    daemon_spec.final_config['metrics_push'] = metrics_push_config
+                else:
+                    logger.warning(
+                        f'{daemon_spec.name()}: metrics_push_enabled but no '
+                        'pushgateway daemon found, skipping timer setup'
+                    )
+            elif elected:
+                # Not the exporter. Pass the target so a previous exporter
+                # can drop a stale group, and keep it on a handoff.
+                if pushgateway_url:
+                    daemon_spec.final_config['metrics_push_target'] = {
+                        'pushgateway_url': pushgateway_url,
+                        'zone_name': zone_name,
+                    }
+                logger.debug(
+                    f'{daemon_spec.name()}: metrics push delegated to '
+                    f'{elected}, skipping timer for this daemon'
+                )
+        else:
+            # Feature is off. The host deletes the last pushed group.
+            daemon_spec.final_config['metrics_push_cleanup'] = True
+
         return daemon_spec
 
     def is_concentrator_daemon_spec(self, daemon_spec: CephadmDaemonDeploySpec) -> bool:
@@ -2034,6 +2097,34 @@ class RgwService(CephService):
         daemon_spec.deps = self.get_dependencies(self.mgr, rgw_spec, 'haproxy', daemon_spec.host)
         return daemon_spec
 
+    @staticmethod
+    def _elected_metrics_push_daemon(
+        mgr: "CephadmOrchestrator",
+        spec: RGWSpec,
+    ) -> Optional[str]:
+        daemons = sorted(
+            mgr.cache.get_daemons_by_service(spec.service_name()),
+            key=lambda d: d.name(),
+        )
+        return daemons[0].name() if daemons else None
+
+    def _get_pushgateway_url(self) -> str:
+        # Ignore daemon status. A pushgateway that is still starting would
+        # otherwise leave the URL empty, and deps do not track status, so
+        # the timer would never be installed.
+        daemons = sorted(
+            self.mgr.cache.get_daemons_by_type('pushgateway'),
+            key=lambda d: d.name(),
+        )
+        for dd in daemons:
+            if dd.hostname:
+                port = dd.ports[0] if dd.ports else 9091
+                host = dd.ip or self.mgr.inventory.get_addr(dd.hostname)
+                security_enabled, _, _ = self.mgr._get_security_config()
+                scheme = 'https' if security_enabled else 'http'
+                return build_url(scheme=scheme, host=host, port=port)
+        return ''
+
     def get_keyring(self, rgw_id: str) -> str:
         """
         SMB and NFS services embed librgw. If the RGW service capabilities are
@@ -2096,6 +2187,16 @@ class RgwService(CephService):
             'prefix': 'config-key rm',
             'key': f'rgw/cert/{daemon.name()}',
         })
+
+        if daemon.hostname and daemon.service_name():
+            svc_name = daemon.service_name()
+            remaining = [
+                d for d in self.mgr.cache.get_daemons_by_service(svc_name)
+                if d.name() != daemon.name() and d.hostname == daemon.hostname
+            ]
+            if not remaining:
+                self.mgr.cert_mgr.try_rm_self_signed_cert_key_pair(
+                    svc_name, daemon.hostname, label='metrics_push')
 
     def ok_to_stop(
             self,
