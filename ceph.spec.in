@@ -893,6 +893,8 @@ BuildArch:	noarch
 Group:          System/Filesystems
 %endif
 Requires:       ceph-mgr = %{_epoch_prefix}%{version}-%{release}
+Requires:       python%{python3_pkgversion}-jwt
+Requires:       python%{python3_pkgversion}-zstandard
 %description mgr-callhome
 ceph-mgr-callhome is a ceph.mgr module which sends data about the Ceph
  cluster to IBM systems like IBM Call Home or IBM storage Insights.
