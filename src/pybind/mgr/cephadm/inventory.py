@@ -1092,6 +1092,9 @@ class HostCache():
         self._persisted_devices_digest = {}  # type: Dict[str, str]
         self.last_tuned_profile_update = {}  # type: Dict[str, datetime.datetime]
         self.last_coredumpctl_override = {}  # type: Dict[str, CoredumpctlOverrides]
+        # names of the tuned profiles last reconciled on each host; used to
+        # skip listing /etc/sysctl.d for stray profiles when nothing changed
+        self.tuned_profile_names: Dict[str, List[str]] = {}
         self.daemon_refresh_queue = []  # type: List[str]
         self.device_refresh_queue = []  # type: List[str]
         self.network_refresh_queue = []  # type: List[str]
@@ -1198,6 +1201,8 @@ class HostCache():
                         j['last_tuned_profile_update'])
                 if 'last_coredumpctl_override' in j:
                     self.last_coredumpctl_override[host] = CoredumpctlOverrides.from_json(j['last_coredumpctl_override'])
+                if 'tuned_profile_names' in j:
+                    self.tuned_profile_names[host] = j['tuned_profile_names']
                 self.registry_login_queue.add(host)
                 self.custom_logrotate_write_queue.add(host)
                 self.scheduled_daemon_actions[host] = j.get('scheduled_daemon_actions', {})
@@ -1540,6 +1545,8 @@ class HostCache():
             j['last_tuned_profile_update'] = datetime_to_str(self.last_tuned_profile_update[host])
         if host in self.last_coredumpctl_override:
             j['last_coredumpctl_override'] = self.last_coredumpctl_override[host].to_json()
+        if host in self.tuned_profile_names:
+            j['tuned_profile_names'] = self.tuned_profile_names[host]
         if host in self.daemons:
             for name, dd in list(self.daemons[host].items()):
                 j['daemons'][name] = dd.to_json()
@@ -1703,6 +1710,8 @@ class HostCache():
             del self.last_tuned_profile_update[host]
         if host in self.last_coredumpctl_override:
             del self.last_coredumpctl_override[host]
+        if host in self.tuned_profile_names:
+            del self.tuned_profile_names[host]
         if host in self.daemon_config_deps:
             del self.daemon_config_deps[host]
         if host in self.scheduled_daemon_actions:
