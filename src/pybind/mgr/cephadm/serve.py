@@ -2142,7 +2142,24 @@ class CephadmServe:
         # handle post-deployment steps and error handling for each daemon we deployed
         if len(out) != 1:  # _run_cephadm puts the output into a list, we should only get one thing here
             raise OrchestratorError(f'Got unexpected non-length 1 list of output in _create_daemon: {out}')
-        results: Dict[str, int] = json.loads(out[0])
+        try:
+            results: Dict[str, int] = json.loads(out[0])
+        except json.JSONDecodeError:
+            # 0 rc with invalid json output has so far only been seen in a case
+            # where something stops cephadm's ssh process and we never get back
+            # the output the cephadm binary should have printed. Since we have
+            # no information on what deployments were successful or failed there's
+            # not much to do other than log the happening and return to the serve loop
+            # to get up-to-date information on the state of those daemons
+            host = daemon_specs[-1].host
+            self.mgr.cache.invalidate_host_daemons(host)
+            self.mgr.cache.metadata_up_to_date[host] = False
+            self.log.error(
+                'Got invalid json output but 0 rc when deploying daemons '
+                f'{[ds.name() for ds in daemon_specs]} on {host}\n'
+                f'out: {out}\nerr: {err}\n'
+            )
+            return {}, {}
         successes: Dict[str, str] = {}
         failures: Dict[str, str] = {}
         for daemon_name, rc in results.items():
