@@ -31,6 +31,7 @@ import { NfsClusterComponent } from './nfs-cluster/nfs-cluster.component';
 import { ClusterModule } from '../cluster/cluster.module';
 import { NfsClusterDetailsComponent } from './nfs-cluster-details/nfs-cluster-details.component';
 import { NfsClusterFormComponent } from './nfs-cluster-form/nfs-cluster-form.component';
+import { PlacementPipe } from '../cluster/services/placement.pipe';
 import { NfsClusterResourcePageComponent } from './nfs-cluster-resource-page/nfs-cluster-resource-page.component';
 import { NfsClusterResourceSidebarComponent } from './nfs-cluster-resource-sidebar/nfs-cluster-resource-sidebar.component';
 import { NfsRateLimitComponent } from './nfs-rate-limit/nfs-rate-limit.component';
@@ -81,7 +82,8 @@ import { NfsRateLimitComponent } from './nfs-rate-limit/nfs-rate-limit.component
     NfsClusterResourcePageComponent,
     NfsClusterResourceSidebarComponent,
     NfsRateLimitComponent
-  ]
+  ],
+  providers: [PlacementPipe]
 })
 export class NfsModule {
   constructor(private iconService: IconService) {
