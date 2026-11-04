@@ -1136,44 +1136,51 @@ AWSv4ComplMulti::ChunkMeta::create_next(CephContext* const cct,
 
   if (expect_chunk_signature) {
 
-    /* traditional parse looks for
-       string(IntHexBase(chunk-size)) + ";chunk-signature=" + signature + \r\n + chunk-data + \r\n
+    /* string(IntHexBase(chunk-size)) *(";" ext-name ["=" ext-value]) + \r\n + chunk-data + \r\n
+       where exactly one extension is chunk-signature and the others are ignored
        cf. https://docs.aws.amazon.com/AmazonS3/latest/API/sigv4-streaming.html */
 
-    const size_t semicolon_pos = metastr.find(";");
-    if (semicolon_pos == std::string_view::npos) {
-      ldout(cct, 20) << "AWSv4ComplMulti cannot find the ';' separator"
-		     << dendl;
+    const size_t exts_begin = data_field_end - metabuf;
+    const size_t exts_end = metastr.find_first_of("\r\n", exts_begin);
+    if (exts_end == std::string_view::npos ||
+        metastr.substr(exts_end, sarrlen("\r\n")) != "\r\n") {
+      ldout(cct, 20) << "AWSv4ComplMulti: no new line at chunk header end"
+                     << dendl;
       throw rgw::io::Exception(EINVAL, std::system_category());
     }
-
-    /* Parse the chunk_signature=... part. */
-    const auto signature_part = metastr.substr(semicolon_pos + 1);
-    const size_t eq_sign_pos = signature_part.find("=");
-    if (eq_sign_pos == std::string_view::npos) {
-      ldout(cct, 20) << "AWSv4ComplMulti: cannot find the '=' separator"
+    const auto exts = metastr.substr(exts_begin, exts_end - exts_begin);
+    if (!exts.starts_with(';')) {
+      ldout(cct, 20) << "AWSv4ComplMulti: cannot find the ';' separator"
                      << dendl;
       throw rgw::io::Exception(EINVAL, std::system_category());
     }
 
-    /* OK, we have at least the beginning of a signature. */
-    const size_t data_sep_pos = signature_part.find("\r\n");
-    if (data_sep_pos == std::string_view::npos) {
-      ldout(cct, 20) << "AWSv4ComplMulti: no new line at signature end"
-                     << dendl;
+    std::string_view signature;
+    for (const auto ext : ceph::split(exts, ";")) {
+      const size_t eq_sign_pos = ext.find('=');
+      if (!boost::iequals(ext.substr(0, eq_sign_pos), "chunk-signature")) {
+        continue;
+      }
+      if (!signature.empty()) {
+        ldout(cct, 20) << "AWSv4ComplMulti: duplicate chunk-signature" << dendl;
+        throw rgw::io::Exception(EINVAL, std::system_category());
+      }
+      if (eq_sign_pos == std::string_view::npos ||
+          ext.size() - eq_sign_pos - 1 != SIG_SIZE) {
+        ldout(cct, 20) << "AWSv4ComplMulti: signature.length() != 64" << dendl;
+        throw rgw::io::Exception(EINVAL, std::system_category());
+      }
+      signature = ext.substr(eq_sign_pos + 1);
+    }
+
+    if (signature.empty()) {
+      ldout(cct, 20) << "AWSv4ComplMulti: cannot find chunk-signature" << dendl;
       throw rgw::io::Exception(EINVAL, std::system_category());
     }
 
-    const auto signature =
-        signature_part.substr(eq_sign_pos + 1, data_sep_pos - 1 - eq_sign_pos);
-    if (signature.length() != SIG_SIZE) {
-      ldout(cct, 20) << "AWSv4ComplMulti: signature.length() != 64" << dendl;
-      throw rgw::io::Exception(EINVAL, std::system_category());
-    }
-
+    const size_t consumed = exts_end + sarrlen("\r\n");
     const size_t data_starts_in_stream =
-        +semicolon_pos + sarrlen(";") + data_sep_pos + sarrlen("\r\n") +
-        old.data_offset_in_stream + old.data_length;
+        consumed + old.data_offset_in_stream + old.data_length;
 
     ldout(cct, 20) << "parsed new chunk; signature=" << signature
                    << ", data_length=" << data_length
@@ -1183,7 +1190,7 @@ AWSv4ComplMulti::ChunkMeta::create_next(CephContext* const cct,
     return std::make_pair(
 	     ChunkMeta(data_starts_in_stream, data_length, signature, flags,
 		       ++old.cnt),
-	     semicolon_pos + 83);
+	     consumed);
   } else {
     /* no-chunk-signature aws-chunked */
     ldout(cct, 20) << "AWSv4ComplMulti: non-signature meta chunk; data_length "
@@ -1289,13 +1296,15 @@ AWSv4ComplMulti::ReceiveChunkResult AWSv4ComplMulti::recv_chunk(
      * one as the procedure requires calculation of payload hash. This code
      * won't be triggered for the last, zero-length chunk. Instead, it will
      * be checked in the complete() method.  */
-    if (stream_pos >= ChunkMeta::META_MAX_SIZE && is_signature_mismatched()) {
+    if (stream_pos > 0 && is_signature_mismatched()) {
       throw rgw::io::Exception(ERR_SIGNATURE_NO_MATCH, std::system_category());
     }
 
     /* We don't have metadata for this range. This means a new chunk, so we
-     * need to parse a fresh portion of the stream. Let's start. */
-    size_t to_extract = parsing_buf.capacity() - parsing_buf.size();
+     * need to parse a fresh portion of the stream. Read META_READ_SIZE at a
+     * time until we have the header's CRLF. */
+    size_t to_extract = ChunkMeta::META_READ_SIZE -
+      std::min(parsing_buf.size(), ChunkMeta::META_READ_SIZE);
     do {
       const size_t orig_size = parsing_buf.size();
       parsing_buf.resize(parsing_buf.size() + to_extract);
@@ -1325,6 +1334,14 @@ AWSv4ComplMulti::ReceiveChunkResult AWSv4ComplMulti::recv_chunk(
 
       stream_pos += received;
       to_extract -= received;
+
+      const std::string_view pb(parsing_buf.data(), parsing_buf.size());
+      /* skip the CRLF that ends the previous chunk's data */
+      const size_t start = pb.starts_with("\r\n") ? sarrlen("\r\n") : 0;
+      if (to_extract == 0 && pb.find("\r\n", start) == std::string_view::npos) {
+        to_extract = std::min(ChunkMeta::META_READ_SIZE,
+                              parsing_buf.capacity() - parsing_buf.size());
+      }
     } while (to_extract > 0);
 
     size_t consumed;
@@ -1356,9 +1373,6 @@ AWSv4ComplMulti::ReceiveChunkResult AWSv4ComplMulti::recv_chunk(
     dout(30) << "AWSv4ComplMulti: to_extract=" << to_extract
 	     << ", data_len=" << data_len
 	     << dendl;
-
-    /* if is-last-frag, then */
-    lf_bytes = stream_pos - stream_pos_was - data_len;
 
     std::copy(std::begin(parsing_buf), data_end_iter, buf);
     parsing_buf.erase(std::begin(parsing_buf), data_end_iter);
@@ -1583,16 +1597,14 @@ bool AWSv4ComplMulti::complete()
 
     /* in the last-chunk case, parsing_buf potentially holds unconsumed
      * data, including the final chunk boundary */
-    std::string_view last_frag(parsing_buf.begin().get_ptr(), lf_bytes);
-
-    size_t tbuf_pos = 0;
+    size_t tbuf_pos = parsing_buf.size();
 
     static constexpr size_t trailer_buf_size = 256;
+    /* recv_chunk() leaves less than META_READ_SIZE bytes in parsing_buf */
+    static_assert(ChunkMeta::META_READ_SIZE < trailer_buf_size);
     boost::container::static_vector<char, trailer_buf_size> trailer_vec;
 
-    std::copy(parsing_buf.begin(), parsing_buf.begin() + lf_bytes,
-              trailer_vec.begin());
-    tbuf_pos += lf_bytes;
+    std::copy(parsing_buf.begin(), parsing_buf.end(), trailer_vec.begin());
 
     while (tbuf_pos < trailer_buf_size) {
       const size_t received =

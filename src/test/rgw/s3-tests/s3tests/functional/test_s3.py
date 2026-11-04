@@ -70,6 +70,7 @@ from . import (
     get_alt_client,
     get_iam_root_client,
     get_iam_root_s3client,
+    get_iam_alt_root_client,
     get_tenant_client,
     get_v2_tenant_client,
     get_tenant_iam_client,
@@ -1944,6 +1945,18 @@ def test_object_write_file():
 def _get_post_url(bucket_name):
     endpoint = get_config_endpoint()
     return '{endpoint}/{bucket_name}'.format(endpoint=endpoint, bucket_name=bucket_name)
+
+@pytest.mark.fails_on_aws
+def test_post_action_malformed_attributes():
+    url = _get_post_url('')
+    client = get_client()
+    for body in ('Action=InvalidAction&Attributes.entry.18446744073709551616.key=x',
+                 'Action=InvalidAction&Attributes.entry.1='):
+        r = requests.post(url, data=body,
+                          headers={'Content-Type': 'application/x-www-form-urlencoded'},
+                          verify=get_config_ssl_verify(), timeout=10)
+        assert r.status_code == 405
+        client.list_buckets()
 
 def test_post_object_anonymous_request():
     bucket_name = get_new_bucket_name()
@@ -14025,6 +14038,19 @@ def test_copy_object_ifnonematch_failed():
     response = client.get_object(Bucket=bucket_name, Key='bar')
     body = _get_body(response)
     assert body == 'bar'
+
+def test_copy_object_different_source_account_owner():
+    """
+    test that CopyObject correctly applies cross-account policy evaluation to source bucket permissions
+    """
+    alts3 = get_iam_alt_root_client(service_name='s3')
+    source_bucket = get_new_bucket(alts3)
+    alts3.put_object(Bucket=source_bucket, Key='foo', Body='bar')
+
+    roots3 = get_iam_root_client(service_name='s3')
+    bucket_name = get_new_bucket(roots3)
+    e = assert_raises(ClientError, roots3.copy_object, Bucket=bucket_name, CopySource=source_bucket+'/foo', Key='bar')
+    assert (403, 'AccessDenied') == _get_status_and_error_code(e.response)
 
 # TODO: results in a 404 instead of 400 on the RGW
 @pytest.mark.fails_on_rgw
