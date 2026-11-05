@@ -1,3 +1,4 @@
+import asyncio
 import contextlib
 import logging
 import re
@@ -7,7 +8,7 @@ from unittest.mock import MagicMock, patch, ANY
 import pytest
 
 from ceph.utils import datetime_now
-from orchestrator import DaemonDescriptionStatus, OrchestratorError
+from orchestrator import DaemonDescription, DaemonDescriptionStatus, HostSpec, OrchestratorError
 
 from cephadm.serve import CephadmServe
 from cephadm.services.service_registry import service_registry
@@ -2204,3 +2205,509 @@ def test_nfs_get_dependencies_log_to_file_with_cephfs_client_log(
     assert 'log_to_file: True' in deps
     assert 'enable_cephfs_client_log: True' in deps
     assert 'cephfs_client_log_dir: /custom/log/dir' in deps
+
+
+def test_should_parallelize_daemon_action_nfs_tsm_disabled(cephadm_module: CephadmOrchestrator):
+    """When TSM is disabled, NFS operations should be parallelized to avoid multiple grace periods."""
+    serve = CephadmServe(cephadm_module)
+    dd = DaemonDescription(daemon_type='nfs', daemon_id='foo.a', hostname='host1')
+    spec = NFSServiceSpec(service_id='foo', enable_tsm=False)
+    curr_deps = ['port: 2049']
+    last_deps = ['port: 2049']
+    assert serve._should_parallelize_daemon_action(dd, spec, curr_deps, last_deps) is True
+
+
+def test_should_parallelize_daemon_action_nfs_tsm_enabling_for_first_time(cephadm_module: CephadmOrchestrator):
+    """When TSM is being enabled for the first time, NFS operations should be parallelized."""
+    serve = CephadmServe(cephadm_module)
+    dd = DaemonDescription(daemon_type='nfs', daemon_id='foo.a', hostname='host1')
+    spec = NFSServiceSpec(service_id='foo', enable_tsm=True)
+    curr_deps = ['port: 2049', 'enable_tsm: True']
+    last_deps = ['port: 2049']
+    assert serve._should_parallelize_daemon_action(dd, spec, curr_deps, last_deps) is True
+
+
+def test_should_parallelize_daemon_action_nfs_tsm_already_enabled(cephadm_module: CephadmOrchestrator):
+    """When TSM is already active, NFS operations must be serialized to prevent data loss."""
+    serve = CephadmServe(cephadm_module)
+    dd = DaemonDescription(daemon_type='nfs', daemon_id='foo.a', hostname='host1')
+    spec = NFSServiceSpec(service_id='foo', enable_tsm=True)
+    curr_deps = ['port: 2049', 'enable_tsm: True', 'extra_config: changed']
+    last_deps = ['port: 2049', 'enable_tsm: True']
+    assert serve._should_parallelize_daemon_action(dd, spec, curr_deps, last_deps) is False
+
+
+def test_should_parallelize_daemon_action_nfs_start_stop_always_parallel(cephadm_module: CephadmOrchestrator):
+    """start/stop do not touch in-memory TSM data, so they are parallel even when TSM is already active."""
+    serve = CephadmServe(cephadm_module)
+    dd = DaemonDescription(daemon_type='nfs', daemon_id='foo.a', hostname='host1')
+    spec = NFSServiceSpec(service_id='foo', enable_tsm=True)
+    curr_deps = ['port: 2049', 'enable_tsm: True']
+    last_deps = ['port: 2049', 'enable_tsm: True']
+    for action in ('start', 'stop'):
+        assert serve._should_parallelize_daemon_action(dd, spec, curr_deps, last_deps, action) is True
+    for action in ('redeploy', 'reconfig', 'restart'):
+        assert serve._should_parallelize_daemon_action(dd, spec, curr_deps, last_deps, action) is False
+
+
+def test_should_parallelize_daemon_action_other_services(cephadm_module: CephadmOrchestrator):
+    """Non-NFS stateful services must remain serial."""
+    serve = CephadmServe(cephadm_module)
+    for daemon_type in ('osd', 'rgw', 'nvmeof', 'mon', 'mgr', 'mds', 'iscsi', 'smb'):
+        dd = DaemonDescription(daemon_type=daemon_type, daemon_id='1', hostname='host1')
+        assert serve._should_parallelize_daemon_action(dd, None, [], []) is False
+
+
+@pytest.mark.parametrize(
+    "services, expected",
+    [
+        # nothing to do
+        ({}, []),
+        # a single service within the limit stays in one batch
+        ({'a': 3}, [3]),
+        ({'a': 10}, [10]),
+        # a service larger than the limit is never split
+        ({'a': 11}, [11]),
+        ({'a': 25}, [25]),
+        # whole services are packed together up to the limit
+        ({'a': 4, 'b': 4}, [8]),
+        ({'a': 6, 'b': 6}, [6, 6]),
+        # a service that does not fit starts a new batch instead of being split
+        ({'a': 8, 'b': 4, 'c': 2}, [8, 6]),
+        ({'a': 3, 'b': 12, 'c': 3}, [3, 12, 3]),
+    ]
+)
+def test_action_batches_never_split_an_nfs_service(
+    cephadm_module: CephadmOrchestrator, services, expected
+):
+    """Per-host action lists are batched up to 10 daemons, but the NFS daemons of one
+    service stay in the same batch (splitting them would extend the NFS grace period)."""
+    specs = [
+        CephadmDaemonDeploySpec(host='host1', daemon_id=f'{svc}.{i}', service_name=f'nfs.{svc}', daemon_type='nfs')
+        for svc, count in services.items() for i in range(count)
+    ]
+    batches = CephadmServe(cephadm_module)._batches(specs)
+    assert [len(b) for b in batches] == expected
+    assert sorted(ds.name() for b in batches for ds in b) == sorted(ds.name() for ds in specs)
+    for svc in services:
+        assert len([b for b in batches if any(ds.service_name == f'nfs.{svc}' for ds in b)]) == 1
+
+
+@pytest.mark.parametrize(
+    "count, expected",
+    [
+        (0, []),
+        (10, [10]),
+        (11, [10, 1]),
+        (25, [10, 10, 5]),
+    ]
+)
+def test_action_batches_split_by_count_for_non_nfs(
+    cephadm_module: CephadmOrchestrator, count, expected
+):
+    """Only NFS keeps a service together; other daemon types are split purely by count."""
+    specs = [
+        CephadmDaemonDeploySpec(host='host1', daemon_id=f'foo.{i}', service_name='rgw.foo', daemon_type='rgw')
+        for i in range(count)
+    ]
+    batches = CephadmServe(cephadm_module)._batches(specs)
+    assert [len(b) for b in batches] == expected
+    assert [ds.name() for b in batches for ds in b] == [ds.name() for ds in specs]
+
+
+def test_check_daemons_nfs_tsm_enable_dispatches_in_parallel(cephadm_module: CephadmOrchestrator):
+    """Verify that when TSM is being enabled on an existing cluster, all NFS daemons are dispatched concurrently via _create_daemon."""
+    serve = CephadmServe(cephadm_module)
+    dd1 = DaemonDescription(daemon_type='nfs', daemon_id='foo.a', hostname='host1', service_name='nfs.foo')
+    dd2 = DaemonDescription(daemon_type='nfs', daemon_id='foo.b', hostname='host2', service_name='nfs.foo')
+    spec = NFSServiceSpec(service_id='foo', enable_tsm=True)
+
+    cephadm_module.inventory.add_host(HostSpec('host1'))
+    cephadm_module.inventory.add_host(HostSpec('host2'))
+    cephadm_module.cache.prime_empty_host('host1')
+    cephadm_module.cache.prime_empty_host('host2')
+
+    cephadm_module.cache.update_host_daemons('host1', {dd1.name(): dd1})
+    cephadm_module.cache.update_host_daemons('host2', {dd2.name(): dd2})
+    cephadm_module.spec_store.save(spec)
+
+    # Last config had TSM disabled; current deps will have enable_tsm: True
+    cephadm_module.cache.update_daemon_config_deps('host1', dd1.name(), ['port: 2049'], datetime_now())
+    cephadm_module.cache.update_daemon_config_deps('host2', dd2.name(), ['port: 2049'], datetime_now())
+
+    created_batches = []
+
+    async def mock_create_daemon(daemon_specs, reconfig=False, **kwargs):
+        created_batches.append(([d.name() for d in daemon_specs], reconfig))
+        return {d.name(): "success" for d in daemon_specs}, {}
+
+    with patch.object(serve, '_create_daemon', side_effect=mock_create_daemon), \
+            patch.object(service_registry.get_service('nfs'), 'prepare_create', side_effect=lambda ds: ds):
+        serve._check_daemons()
+
+    assert len(created_batches) == 2
+    all_names = {name for batch, _ in created_batches for name in batch}
+    assert dd1.name() in all_names
+    assert dd2.name() in all_names
+
+
+def test_check_daemons_nfs_tsm_enable_single_command_host_batching(cephadm_module: CephadmOrchestrator):
+    """Verify that multiple NFS daemons on the same host are batched into a single _create_daemon call."""
+    serve = CephadmServe(cephadm_module)
+    dd1 = DaemonDescription(daemon_type='nfs', daemon_id='foo.a', hostname='host1', service_name='nfs.foo')
+    dd2 = DaemonDescription(daemon_type='nfs', daemon_id='foo.b', hostname='host1', service_name='nfs.foo')
+    spec = NFSServiceSpec(service_id='foo', enable_tsm=True)
+
+    cephadm_module.inventory.add_host(HostSpec('host1'))
+    cephadm_module.cache.prime_empty_host('host1')
+
+    cephadm_module.cache.update_host_daemons('host1', {dd1.name(): dd1, dd2.name(): dd2})
+    cephadm_module.spec_store.save(spec)
+
+    # Last config had TSM disabled; current deps will have enable_tsm: True
+    cephadm_module.cache.update_daemon_config_deps('host1', dd1.name(), ['port: 2049'], datetime_now())
+    cephadm_module.cache.update_daemon_config_deps('host1', dd2.name(), ['port: 2049'], datetime_now())
+
+    created_batches = []
+
+    async def mock_create_daemon(daemon_specs, reconfig=False, **kwargs):
+        created_batches.append(([d.name() for d in daemon_specs], reconfig))
+        return {d.name(): "success" for d in daemon_specs}, {}
+
+    with patch.object(serve, '_create_daemon', side_effect=mock_create_daemon), \
+            patch.object(service_registry.get_service('nfs'), 'prepare_create', side_effect=lambda ds: ds):
+        serve._check_daemons()
+
+    # Single command per host containing both daemons
+    assert len(created_batches) == 1
+    assert set(created_batches[0][0]) == {dd1.name(), dd2.name()}
+
+
+def test_check_daemons_nfs_tsm_active_dispatches_serially(cephadm_module: CephadmOrchestrator):
+    """Verify that when TSM is already active, NFS daemons are dispatched in serial sequence."""
+    serve = CephadmServe(cephadm_module)
+    dd1 = DaemonDescription(daemon_type='nfs', daemon_id='foo.a', hostname='host1', service_name='nfs.foo')
+    dd2 = DaemonDescription(daemon_type='nfs', daemon_id='foo.b', hostname='host2', service_name='nfs.foo')
+    spec = NFSServiceSpec(service_id='foo', enable_tsm=True, clients_per_pool=16)
+
+    cephadm_module.inventory.add_host(HostSpec('host1'))
+    cephadm_module.inventory.add_host(HostSpec('host2'))
+    cephadm_module.cache.prime_empty_host('host1')
+    cephadm_module.cache.prime_empty_host('host2')
+
+    cephadm_module.cache.update_host_daemons('host1', {dd1.name(): dd1})
+    cephadm_module.cache.update_host_daemons('host2', {dd2.name(): dd2})
+    cephadm_module.spec_store.save(spec)
+
+    # Last config already had TSM enabled
+    cephadm_module.cache.update_daemon_config_deps(
+        'host1', dd1.name(), ['port: 2049', 'enable_tsm: True'], datetime_now()
+    )
+    cephadm_module.cache.update_daemon_config_deps(
+        'host2', dd2.name(), ['port: 2049', 'enable_tsm: True'], datetime_now()
+    )
+
+    executed_actions = []
+
+    def mock_daemon_action(daemon_spec, action, **kwargs):
+        executed_actions.append((daemon_spec.name(), action))
+        return "redeploy"
+
+    with patch.object(cephadm_module, '_daemon_action', side_effect=mock_daemon_action):
+        serve._check_daemons()
+
+    assert len(executed_actions) == 2
+    daemon_names = {item[0] for item in executed_actions}
+    assert dd1.name() in daemon_names
+    assert dd2.name() in daemon_names
+
+
+def test_check_daemons_nfs_tsm_disabled_parallel_unit_actions(cephadm_module: CephadmOrchestrator):
+    """Verify that when TSM is disabled and daemons have unit actions (e.g. restart), actions are executed in parallel host batches via _run_cephadm."""
+    serve = CephadmServe(cephadm_module)
+    dd1 = DaemonDescription(daemon_type='nfs', daemon_id='foo.a', hostname='host1', service_name='nfs.foo')
+    dd2 = DaemonDescription(daemon_type='nfs', daemon_id='foo.b', hostname='host2', service_name='nfs.foo')
+    spec = NFSServiceSpec(service_id='foo', enable_tsm=False)
+
+    cephadm_module.inventory.add_host(HostSpec('host1'))
+    cephadm_module.inventory.add_host(HostSpec('host2'))
+    cephadm_module.cache.prime_empty_host('host1')
+    cephadm_module.cache.prime_empty_host('host2')
+
+    cephadm_module.cache.update_host_daemons('host1', {dd1.name(): dd1})
+    cephadm_module.cache.update_host_daemons('host2', {dd2.name(): dd2})
+    cephadm_module.spec_store.save(spec)
+
+    cephadm_module.cache.schedule_daemon_action('host1', dd1.name(), 'restart')
+    cephadm_module.cache.schedule_daemon_action('host2', dd2.name(), 'restart')
+
+    cephadm_module.cache.update_daemon_config_deps(
+        'host1', dd1.name(), cephadm_module._calc_daemon_deps(spec, 'nfs', dd1.daemon_id, 'host1'), datetime_now()
+    )
+    cephadm_module.cache.update_daemon_config_deps(
+        'host2', dd2.name(), cephadm_module._calc_daemon_deps(spec, 'nfs', dd2.daemon_id, 'host2'), datetime_now()
+    )
+
+    unit_calls = []
+
+    async def mock_run_cephadm(host, name, cmd, args, **kwargs):
+        unit_calls.append((host, cmd, args))
+        return [], "", 0
+
+    with patch.object(serve, '_run_cephadm', side_effect=mock_run_cephadm):
+        serve._check_daemons()
+
+    # Host 1 and Host 2 were each called with reset-failed and restart
+    hosts_called = {call[0] for call in unit_calls}
+    assert hosts_called == {'host1', 'host2'}
+    commands = {call[2][0] for call in unit_calls}
+    assert 'restart' in commands
+
+
+def test_check_daemons_nfs_unit_action_single_command_batching(cephadm_module: CephadmOrchestrator):
+    """Verify multiple unit actions on the same host are batched into a single cephadm unit command using --names."""
+    serve = CephadmServe(cephadm_module)
+    dd1 = DaemonDescription(daemon_type='nfs', daemon_id='foo.a', hostname='host1', service_name='nfs.foo')
+    dd2 = DaemonDescription(daemon_type='nfs', daemon_id='foo.b', hostname='host1', service_name='nfs.foo')
+    spec = NFSServiceSpec(service_id='foo', enable_tsm=False)
+
+    cephadm_module.inventory.add_host(HostSpec('host1'))
+    cephadm_module.cache.prime_empty_host('host1')
+
+    cephadm_module.cache.update_host_daemons('host1', {dd1.name(): dd1, dd2.name(): dd2})
+    cephadm_module.spec_store.save(spec)
+
+    cephadm_module.cache.schedule_daemon_action('host1', dd1.name(), 'restart')
+    cephadm_module.cache.schedule_daemon_action('host1', dd2.name(), 'restart')
+
+    cephadm_module.cache.update_daemon_config_deps(
+        'host1', dd1.name(), cephadm_module._calc_daemon_deps(spec, 'nfs', dd1.daemon_id, 'host1'), datetime_now()
+    )
+    cephadm_module.cache.update_daemon_config_deps(
+        'host1', dd2.name(), cephadm_module._calc_daemon_deps(spec, 'nfs', dd2.daemon_id, 'host1'), datetime_now()
+    )
+
+    unit_calls = []
+
+    async def mock_run_cephadm(host, name, cmd, args, **kwargs):
+        unit_calls.append((host, cmd, args))
+        return [], "", 0
+
+    with patch.object(serve, '_run_cephadm', side_effect=mock_run_cephadm):
+        serve._check_daemons()
+
+    # Verify both daemons were passed together with --names in a single command on host1
+    restart_calls = [c for c in unit_calls if c[2][0] == 'restart']
+    assert len(restart_calls) == 1
+    args = restart_calls[0][2]
+    assert '--names' in args
+    assert dd1.name() in args
+    assert dd2.name() in args
+
+
+def _prime_nfs_daemons(cephadm_module: CephadmOrchestrator, last_deps, enable_tsm=True, **spec_kwargs):
+    dd = DaemonDescription(daemon_type='nfs', daemon_id='foo.a', hostname='host1', service_name='nfs.foo')
+    spec = NFSServiceSpec(service_id='foo', enable_tsm=enable_tsm, **spec_kwargs)
+    cephadm_module.inventory.add_host(HostSpec('host1'))
+    cephadm_module.cache.prime_empty_host('host1')
+    cephadm_module.cache.update_host_daemons('host1', {dd.name(): dd})
+    cephadm_module.spec_store.save(spec)
+    if last_deps is not None:
+        cephadm_module.cache.update_daemon_config_deps('host1', dd.name(), last_deps, datetime_now())
+    return dd
+
+
+def test_check_daemons_nfs_parallel_reconfig_keeps_sighup_extras(cephadm_module: CephadmOrchestrator):
+    """skip_restart_for_reconfig / send_signal_to_daemon chosen by the service must reach _create_daemon on the parallel path."""
+    serve = CephadmServe(cephadm_module)
+    dd = _prime_nfs_daemons(cephadm_module, ['port: 2049'], enable_tsm=False)
+    cephadm_module.cache.schedule_daemon_action('host1', dd.name(), 'reconfig')
+
+    calls = []
+
+    async def mock_create_daemon(daemon_specs, reconfig=False, **kwargs):
+        calls.append((reconfig, kwargs))
+        return {d.name(): "success" for d in daemon_specs}, {}
+
+    step = utils.NextDaemonStep(utils.Action.RECONFIG, skip_restart_for_reconfig=True, send_signal_to_daemon='SIGHUP')
+    nfs_svc = service_registry.get_service('nfs')
+    with patch.object(serve, '_create_daemon', side_effect=mock_create_daemon), \
+            patch.object(nfs_svc, 'prepare_create', side_effect=lambda ds: ds), \
+            patch.object(nfs_svc, 'choose_next_action', return_value=step):
+        serve._check_daemons()
+
+    assert calls == [(True, {'skip_restart_for_reconfig': True, 'send_signal_to_daemon': 'SIGHUP'})]
+
+
+def test_check_daemons_nfs_parallel_failure_is_reported(cephadm_module: CephadmOrchestrator):
+    """Like the serial path, a daemon reported in `failures` gets an ERROR event and its
+    scheduled action is dropped (a pending deps change re-triggers the action)."""
+    serve = CephadmServe(cephadm_module)
+    dd = _prime_nfs_daemons(cephadm_module, ['port: 2049'], enable_tsm=False)
+    cephadm_module.cache.schedule_daemon_action('host1', dd.name(), 'redeploy')
+
+    async def mock_create_daemon(daemon_specs, reconfig=False, **kwargs):
+        return {}, {d.name(): "boom" for d in daemon_specs}
+
+    with patch.object(serve, '_create_daemon', side_effect=mock_create_daemon), \
+            patch.object(service_registry.get_service('nfs'), 'prepare_create', side_effect=lambda ds: ds):
+        serve._check_daemons()
+
+    assert not cephadm_module.cache.get_scheduled_daemon_action('host1', dd.name())
+    assert any(e.message == 'boom' and e.level == 'ERROR' for e in cephadm_module.events.get_for_daemon(dd.name()))
+
+
+def test_check_daemons_nfs_unknown_last_config_is_serial(cephadm_module: CephadmOrchestrator):
+    """Without a last config the deps comparison is meaningless, so the TSM-enabled daemon must not be parallelized."""
+    serve = CephadmServe(cephadm_module)
+    _prime_nfs_daemons(cephadm_module, None, enable_tsm=True)
+
+    serial = []
+    with patch.object(cephadm_module, '_daemon_action', side_effect=lambda ds, action, **kw: serial.append(action)), \
+            patch.object(serve, '_create_daemon') as create:
+        serve._check_daemons()
+
+    assert serial == ['reconfig']
+    create.assert_not_called()
+
+
+def test_check_daemons_nfs_parallel_exception_keeps_scheduled_action(cephadm_module: CephadmOrchestrator):
+    """If the whole batch call fails the scheduled action is kept so it is retried."""
+    serve = CephadmServe(cephadm_module)
+    dd = _prime_nfs_daemons(cephadm_module, ['port: 2049'], enable_tsm=False)
+    cephadm_module.cache.schedule_daemon_action('host1', dd.name(), 'redeploy')
+
+    async def mock_create_daemon(daemon_specs, reconfig=False, **kwargs):
+        raise OrchestratorError('host unreachable')
+
+    with patch.object(serve, '_create_daemon', side_effect=mock_create_daemon), \
+            patch.object(service_registry.get_service('nfs'), 'prepare_create', side_effect=lambda ds: ds):
+        serve._check_daemons()
+
+    assert cephadm_module.cache.get_scheduled_daemon_action('host1', dd.name()) == 'redeploy'
+
+
+def test_check_daemons_nfs_parallel_timeout_only_fails_its_host(cephadm_module: CephadmOrchestrator):
+    """A timeout of one host step is handled per step: the other host is still processed."""
+    serve = CephadmServe(cephadm_module)
+    dds = []
+    for host in ('host1', 'host2'):
+        dd = DaemonDescription(daemon_type='nfs', daemon_id=f'foo.{host}', hostname=host, service_name='nfs.foo')
+        cephadm_module.inventory.add_host(HostSpec(host))
+        cephadm_module.cache.prime_empty_host(host)
+        cephadm_module.cache.update_host_daemons(host, {dd.name(): dd})
+        cephadm_module.cache.update_daemon_config_deps(host, dd.name(), ['port: 2049'], datetime_now())
+        cephadm_module.cache.schedule_daemon_action(host, dd.name(), 'redeploy')
+        dds.append(dd)
+    cephadm_module.spec_store.save(NFSServiceSpec(service_id='foo', enable_tsm=False))
+
+    async def mock_create_daemon(daemon_specs, reconfig=False, **kwargs):
+        return {d.name(): "success" for d in daemon_specs}, {}
+
+    real_wait_for = asyncio.wait_for
+    calls = []
+
+    async def fake_wait_for(coro, timeout):
+        calls.append(timeout)
+        if len(calls) == 1:
+            coro.close()
+            raise asyncio.TimeoutError()
+        return await real_wait_for(coro, timeout)
+
+    with patch.object(serve, '_create_daemon', side_effect=mock_create_daemon), \
+            patch('cephadm.serve.asyncio.wait_for', side_effect=fake_wait_for), \
+            patch.object(service_registry.get_service('nfs'), 'prepare_create', side_effect=lambda ds: ds):
+        serve._check_daemons()
+
+    assert len(calls) == 2
+    remaining = [bool(cephadm_module.cache.get_scheduled_daemon_action(dd.hostname, dd.name())) for dd in dds]
+    assert sorted(remaining) == [False, True]
+
+
+def test_check_daemons_non_nfs_stays_serial(cephadm_module: CephadmOrchestrator):
+    """A non-NFS daemon with a scheduled action goes through _daemon_action, never the parallel path."""
+    serve = CephadmServe(cephadm_module)
+    dd = DaemonDescription(daemon_type='rgw', daemon_id='foo.a', hostname='host1', service_name='rgw.foo')
+    cephadm_module.inventory.add_host(HostSpec('host1'))
+    cephadm_module.cache.prime_empty_host('host1')
+    cephadm_module.cache.update_host_daemons('host1', {dd.name(): dd})
+    cephadm_module.spec_store.save(RGWSpec(service_id='foo'))
+    cephadm_module.cache.update_daemon_config_deps(
+        'host1', dd.name(), cephadm_module._calc_daemon_deps(RGWSpec(service_id='foo'), 'rgw', 'foo.a', 'host1'), datetime_now()
+    )
+    cephadm_module.cache.schedule_daemon_action('host1', dd.name(), 'restart')
+
+    actions = []
+    with patch.object(cephadm_module, '_daemon_action', side_effect=lambda ds, action, **kw: actions.append(action)), \
+            patch.object(serve, '_run_cephadm') as run_cephadm, \
+            patch.object(serve, '_create_daemon') as create:
+        serve._check_daemons()
+
+    assert actions == ['restart']
+    run_cephadm.assert_not_called()
+    create.assert_not_called()
+
+
+def test_check_daemons_unsupported_action_stays_serial(cephadm_module: CephadmOrchestrator):
+    """Actions that cannot run via `cephadm unit` (e.g. rotate-key) are never sent to the parallel path."""
+    serve = CephadmServe(cephadm_module)
+    dd = _prime_nfs_daemons(cephadm_module, None, enable_tsm=False)
+    cephadm_module.cache.update_daemon_config_deps(
+        'host1', dd.name(), cephadm_module._calc_daemon_deps(
+            cephadm_module.spec_store['nfs.foo'].spec, 'nfs', 'foo.a', 'host1'), datetime_now()
+    )
+    cephadm_module.cache.schedule_daemon_action('host1', dd.name(), 'rotate-key')
+
+    actions = []
+    with patch.object(cephadm_module, '_daemon_action', side_effect=lambda ds, action, **kw: actions.append(action)), \
+            patch.object(serve, '_run_cephadm') as run_cephadm:
+        serve._check_daemons()
+
+    assert actions == ['rotate-key']
+    run_cephadm.assert_not_called()
+
+
+@pytest.mark.parametrize("enable_tsm, last_deps", [
+    (False, ['port: 2049']),  # parallel path
+    (True, ['port: 2049', 'enable_tsm: True']),  # serial path
+])
+def test_check_daemons_chosen_action_is_passed_as_plain_string(
+    cephadm_module: CephadmOrchestrator, enable_tsm, last_deps
+):
+    """An action chosen by choose_next_action must be the plain value ('reconfig'), not
+    the enum repr ('Action.RECONFIG'), on both the serial and the parallel path."""
+    serve = CephadmServe(cephadm_module)
+    _prime_nfs_daemons(cephadm_module, last_deps, enable_tsm=enable_tsm)
+
+    serial = []
+    parallel = []
+
+    async def mock_create_daemon(daemon_specs, reconfig=False, **kwargs):
+        parallel.append(reconfig)
+        return {d.name(): "success" for d in daemon_specs}, {}
+
+    nfs_svc = service_registry.get_service('nfs')
+    with patch.object(cephadm_module, '_daemon_action', side_effect=lambda ds, action, **kw: serial.append(action)), \
+            patch.object(serve, '_create_daemon', side_effect=mock_create_daemon), \
+            patch.object(nfs_svc, 'prepare_create', side_effect=lambda ds: ds), \
+            patch.object(nfs_svc, 'choose_next_action', return_value=utils.NextDaemonStep(utils.Action.RECONFIG)):
+        serve._check_daemons()
+
+    if enable_tsm:
+        assert serial == ['reconfig'] and not parallel
+    else:
+        assert parallel == [True] and not serial
+
+
+def test_check_daemons_spec_creation_failure_does_not_abort_the_pass(cephadm_module: CephadmOrchestrator):
+    """An exception while building the deploy spec of one daemon is reported for that daemon only."""
+    serve = CephadmServe(cephadm_module)
+    dd = _prime_nfs_daemons(cephadm_module, ['port: 2049'], enable_tsm=False)
+    cephadm_module.cache.schedule_daemon_action('host1', dd.name(), 'redeploy')
+
+    with patch.object(CephadmDaemonDeploySpec, 'from_daemon_description', side_effect=ValueError('bad dd')), \
+            patch.object(cephadm_module, '_daemon_action') as daemon_action:
+        serve._check_daemons()
+
+    daemon_action.assert_not_called()
+    assert any('bad dd' in e.message for e in cephadm_module.events.get_for_daemon(dd.name()))

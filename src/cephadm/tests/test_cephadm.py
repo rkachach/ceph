@@ -1689,6 +1689,56 @@ class TestMaintenanceExitDisabledServices(object):
             verbosity=_cephadm.CallVerbosity.DEBUG)
 
 
+class TestUnitCommand:
+    fsid = '00000000-0000-0000-0000-000000000001'
+
+    @staticmethod
+    def _ctx(*args):
+        return with_cephadm_ctx(['--image=quay.io/ceph/ceph', 'unit', *args])
+
+    @staticmethod
+    def _unit_name(fsid, name):
+        from cephadmlib.daemon_identity import DaemonIdentity
+        return DaemonIdentity.from_name(fsid, name).unit_name
+
+    def test_names_runs_one_systemctl_for_all_daemons(self, funkypatch):
+        names = ['nfs.foo.a', 'nfs.foo.b']
+        with self._ctx('restart', '--fsid', self.fsid, '--names', *names) as ctx:
+            funkypatch.patch('cephadm.lookup_unit_name_by_daemon_name').side_effect = (
+                lambda ctx, fsid, name: self._unit_name(fsid, name))
+            call = funkypatch.patch('cephadm.call')
+            call.return_value = ('', '', 0)
+            assert _cephadm.command_unit(ctx) == 0
+        assert call.call_count == 1
+        assert call.call_args[0][1] == [
+            'systemctl', 'restart', *[self._unit_name(self.fsid, n) for n in names]]
+
+    def test_names_dry_run_prints_command(self, funkypatch, capsys):
+        names = ['nfs.foo.a', 'nfs.foo.b']
+        with self._ctx('stop', '--fsid', self.fsid, '--dry-run', '--names', *names) as ctx:
+            funkypatch.patch('cephadm.lookup_unit_name_by_daemon_name').side_effect = (
+                lambda ctx, fsid, name: self._unit_name(fsid, name))
+            call = funkypatch.patch('cephadm.call')
+            assert _cephadm.command_unit(ctx) == 0
+        call.assert_not_called()
+        out = capsys.readouterr().out.strip().split()
+        assert out == ['systemctl', 'stop', *[self._unit_name(self.fsid, n) for n in names]]
+
+    def test_name_and_names_are_mutually_exclusive(self):
+        with pytest.raises(SystemExit):
+            with self._ctx('start', '--fsid', self.fsid, '--name', 'nfs.foo.a', '--names', 'nfs.foo.b'):
+                pass
+
+    def test_single_name_still_works(self, funkypatch):
+        with self._ctx('start', '--fsid', self.fsid, '--name', 'nfs.foo.a') as ctx:
+            funkypatch.patch('cephadm.lookup_unit_name_by_daemon_name').side_effect = (
+                lambda ctx, fsid, name: self._unit_name(fsid, name))
+            call = funkypatch.patch('cephadm.call')
+            call.return_value = ('', '', 0)
+            assert _cephadm.command_unit(ctx) == 0
+        assert call.call_args[0][1] == ['systemctl', 'start', self._unit_name(self.fsid, 'nfs.foo.a')]
+
+
 class TestMonitoring(object):
     @mock.patch('cephadmlib.daemons.monitoring.call')
     def test_get_version_alertmanager(self, _call):

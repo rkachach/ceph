@@ -313,6 +313,24 @@ class CephadmService(metaclass=ABCMeta):
     def needs_monitoring(self) -> bool:
         return False
 
+    def should_parallelize_action(
+        self,
+        dd: DaemonDescription,
+        spec: Optional[ServiceSpec],
+        curr_deps: List[str],
+        last_deps: List[str],
+        action: str = '',
+    ) -> bool:
+        """Determines whether daemon actions (redeploy, reconfig, restart, start, stop)
+        for this service should be executed in parallel host batches or serially.
+
+        The parallel path only runs prepare_create + CephadmServe._create_daemon
+        (redeploy/reconfig) or `cephadm unit` (start/stop/restart). Currently it does not
+        replicate the special handling of CephadmOrchestrator._daemon_action
+        (image override, mgr failover, mon network change, OSD config generation),
+        so services that need it will need handling."""
+        return False
+
     @property
     def requires_certificates(self) -> bool:
         return self.TYPE in ServiceSpec.REQUIRES_CERTIFICATES
