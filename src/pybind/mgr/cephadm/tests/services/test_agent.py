@@ -46,6 +46,7 @@ class TestAgent:
                 "refresh_period": 20,
                 "initial_startup_delay_max": 10,
                 "jitter_seconds": 10,
+                "report_timeout": 20,
             }),
             "keyring": "[client.agent.test]\nkey = None\n",
             "root_cert.pem": f"{cephadm_root_ca}",
