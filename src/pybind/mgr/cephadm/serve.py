@@ -1710,6 +1710,7 @@ class CephadmServe:
         last_deps: List[str],
         action: str = '',
     ) -> bool:
+        assert dd.daemon_type
         try:
             svc_type = spec.service_type if spec else daemon_type_to_service(dd.daemon_type)
             svc_obj = service_registry.get_service(svc_type)
@@ -2357,6 +2358,7 @@ class CephadmServe:
         results: Dict[str, int] = json.loads(out[0])
         successes: Dict[str, str] = {}
         failures: Dict[str, str] = {}
+        nfs_daemons_to_start: Dict[str, List[str]] = defaultdict(list)
         for daemon_name, rc in results.items():
             daemon_spec = [d for d in daemon_specs if d.name() == daemon_name][0]
             with set_exception_subject('service', orchestrator.DaemonDescription(
@@ -2407,20 +2409,13 @@ class CephadmServe:
                             self.mgr.cache.add_daemon(daemon_spec.host, sd)
 
                             # NFS daemons are initially created in a stopped state. For new deployments
-                            # (not redeploys), start the daemon immediately if no active daemon with the
-                            # same rank already exists.
+                            # (not redeploys), start the daemon right after deployment if no active
+                            # daemon with the same rank already exists. The starts are collected here
+                            # and executed in parallel once all daemons have been processed.
                             if not reconfig and not is_redeploy and daemon_spec.daemon_type == 'nfs':
                                 nfs_spec = self.mgr.spec_store.active_specs.get(daemon_spec.service_name)
                                 if nfs_spec and self._disabled_daemon_should_start(sd, nfs_spec):
-                                    self.log.info('Starting daemon %s immediately after deployment', sd.name())
-                                    try:
-                                        await self._start_daemon_unit(
-                                            daemon_spec.host,
-                                            daemon_spec.name(),
-                                            'after deployment'
-                                        )
-                                    except Exception:
-                                        pass
+                                    nfs_daemons_to_start[daemon_spec.host].append(daemon_spec.name())
                         self.mgr.cache.invalidate_host_daemons(daemon_spec.host)
 
                     if daemon_spec.daemon_type != 'agent':
@@ -2461,6 +2456,19 @@ class CephadmServe:
                         dd = daemon_spec.to_daemon_description(DaemonDescriptionStatus.error, 'failed')
                         service_registry.get_service(servict_type).post_remove(dd, is_failed_deploy=True)
                     failures[daemon_spec.name()] = str(e)
+
+        if nfs_daemons_to_start:
+            for host, names in nfs_daemons_to_start.items():
+                self.log.info('Starting daemon(s) %s on %s immediately after deployment', names, host)
+            # one batched `cephadm unit start --names ...` per host, hosts in parallel.
+            # failures are logged and recorded as events by _start_daemon_units
+            await gather(
+                *[
+                    self._start_daemon_units(host, names, 'after deployment')
+                    for host, names in nfs_daemons_to_start.items()
+                ],
+                return_exceptions=True
+            )
         return successes, failures
 
     def _setup_extra_deployment_args(
@@ -2513,38 +2521,46 @@ class CephadmServe:
             ic_params.append(ic.to_json(flatten_args=True))
         return ic_meta
 
-    async def _start_daemon_unit(
+    async def _start_daemon_units(
         self,
         hostname: str,
-        daemon_name: str,
+        daemon_names: List[str],
         reason: str = ''
     ) -> None:
-        """Start a daemon's systemd unit.
+        """Start the systemd units of the given daemons on a host with a single
+        batched cephadm call per action.
         """
         try:
             for action in ['reset-failed', 'start']:
                 try:
                     await self._run_cephadm(
-                        hostname, daemon_name, 'unit',
-                        ['--name', daemon_name, action])
+                        hostname, daemon_names[0], 'unit',
+                        [action, '--names'] + daemon_names)
                 except Exception as exp:
                     if action == 'reset-failed' and 'not loaded' in str(exp):
                         pass  # Ignore reset-failed if unit not loaded
                     else:
                         raise
+            # mark the started daemons as starting in the cache until the next refresh
+            for dd in self.mgr.cache.get_daemons_by_host(hostname):
+                if dd.name() in daemon_names:
+                    dd.status = DaemonDescriptionStatus.starting
+                    dd.status_desc = 'starting'
             self.mgr.cache.invalidate_host_daemons(hostname)
-            msg = f"Started {daemon_name} on host '{hostname}'"
-            if reason:
-                msg += f" {reason}"
-            self.mgr.events.for_daemon(daemon_name, OrchestratorEvent.INFO, msg)
-            self.log.info(msg)
+            for daemon_name in daemon_names:
+                msg = f"Started {daemon_name} on host '{hostname}'"
+                if reason:
+                    msg += f" {reason}"
+                self.mgr.events.for_daemon(daemon_name, OrchestratorEvent.INFO, msg)
+                self.log.info(msg)
         except Exception as e:
-            error_msg = f'Failed to start {daemon_name}'
+            error_msg = f'Failed to start {daemon_names}'
             if reason:
                 error_msg += f' {reason}'
             error_msg += f': {e}'
             self.log.exception(error_msg)
-            self.mgr.events.for_daemon(daemon_name, OrchestratorEvent.ERROR, error_msg)
+            for daemon_name in daemon_names:
+                self.mgr.events.for_daemon(daemon_name, OrchestratorEvent.ERROR, error_msg)
             raise
 
     async def _start_nfs_replacement_after_removal(
@@ -2593,9 +2609,9 @@ class CephadmServe:
             replacement.name(), removed_daemon.name()
         )
         assert replacement.hostname
-        await self._start_daemon_unit(
+        await self._start_daemon_units(
             replacement.hostname,
-            replacement.name(),
+            [replacement.name()],
             'after same-rank removal'
         )
 

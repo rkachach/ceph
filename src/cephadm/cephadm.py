@@ -1527,7 +1527,6 @@ def deploy_daemon(
     # new daemon based on the existence and state of the daemon for that rank.
     # On REDEPLOY, start the daemon normally.
     start_daemon = daemon_type != 'nfs' or deployment_type == DeploymentType.REDEPLOY
-            
 
     # only write out unit files and start daemon
     # with systemd if this is not a reconfig
