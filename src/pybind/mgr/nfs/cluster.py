@@ -431,6 +431,7 @@ class NFSCluster:
             ingress_placement: Optional[str] = None,
             networks: Optional[List[str]] = None,
             clients_per_pool: Optional[int] = None,
+            max_ceph_clients: Optional[int] = None,
     ) -> None:
         if not port:
             port = 2049   # default nfs port
@@ -486,7 +487,8 @@ class NFSCluster:
                                   monitoring_ip_addrs=monitoring_ip_addrs,
                                   monitoring_port=monitoring_port,
                                   networks=networks,
-                                  clients_per_pool=clients_per_pool)
+                                  clients_per_pool=clients_per_pool,
+                                  max_ceph_clients=max_ceph_clients)
             completion = self.mgr.apply_nfs(spec)
             orchestrator.raise_if_exception(completion)
             ispec = IngressSpec(service_type='ingress',
@@ -527,7 +529,8 @@ class NFSCluster:
                                   monitoring_ip_addrs=monitoring_ip_addrs,
                                   monitoring_port=monitoring_port,
                                   networks=networks,
-                                  clients_per_pool=clients_per_pool)
+                                  clients_per_pool=clients_per_pool,
+                                  max_ceph_clients=max_ceph_clients)
             completion = self.mgr.apply_nfs(spec)
             orchestrator.raise_if_exception(completion)
         log.debug("Successfully deployed nfs daemons with cluster id %s and placement %s",
@@ -715,6 +718,7 @@ class NFSCluster:
             ingress_placement: Optional[str] = None,
             networks: Optional[List[str]] = None,
             clients_per_pool: Optional[int] = None,
+            max_ceph_clients: Optional[int] = None,
     ) -> None:
         try:
             if virtual_ip:
@@ -774,7 +778,8 @@ class NFSCluster:
                         monitoring_port=monitoring_port,
                         ingress_placement=ingress_placement,
                         networks=networks,
-                        clients_per_pool=clients_per_pool
+                        clients_per_pool=clients_per_pool,
+                        max_ceph_clients=max_ceph_clients
                     )
                 except Exception:
                     try:
@@ -1072,7 +1077,7 @@ class NFSCluster:
         clients_per_pool = None
         nfs_networks: List[str] = []
         nfs_ip_addrs: Dict[str, str] = {}
-
+        max_ceph_clients = None
         nfs_port = None
         monitoring_port = None
         rdma_port = None
@@ -1090,7 +1095,7 @@ class NFSCluster:
             nfs_port = getattr(nfs_spec, 'port', None)
             monitoring_port = getattr(nfs_spec, 'monitoring_port', None)
             rdma_port = getattr(nfs_spec, 'rdma_port', None)
-
+            max_ceph_clients = getattr(nfs_spec, 'max_ceph_clients', None)
         # Read the live NFS service spec from the orchestrator to reflect the current cluster config.
         nfs_sc = self.mgr.describe_service(
             service_type='nfs',
@@ -1153,6 +1158,8 @@ class NFSCluster:
             r['rdma_port'] = rdma_port
         if clients_per_pool is not None:
             r['clients_per_pool'] = clients_per_pool
+        if max_ceph_clients is not None:
+            r['max_ceph_clients'] = max_ceph_clients
 
         log.debug("Successfully fetched %s info: %s", cluster_id, r)
         return r
