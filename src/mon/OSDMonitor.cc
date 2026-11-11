@@ -8772,7 +8772,7 @@ int OSDMonitor::prepare_new_pool(string& name,
 
   if (enable_ec_optimizations) {
     // User requested EC optimizations via command line
-    if (auto r = enable_pool_ec_optimizations(*pi, true, false); !r) {
+    if (auto r = enable_pool_ec_optimizations(*pi, true); !r) {
       *ss << r.error().message;
       return r.error().error;
     }
