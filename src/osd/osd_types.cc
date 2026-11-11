@@ -2022,9 +2022,10 @@ void pg_pool_t::encode(ceph::buffer::list& bl, uint64_t features) const
   uint8_t v = 34;
   // NOTE: any new encoding dependencies must be reflected by
   // SIGNIFICANT_FEATURES
-  if (!HAVE_SIGNIFICANT_FEATURE(features, SERVER_VAMPIRE)) {
-    v = 33;
-  }
+  // Pool migration (v34, migration_* fields) ships in umbrella, so it is gated
+  // on SERVER_UMBRELLA. v33 (EC shard fields) is still handled on decode but is
+  // never emitted on its own: an umbrella peer gets v34 (which is a superset),
+  // and a pre-umbrella peer gets v32.
   if (!HAVE_SIGNIFICANT_FEATURE(features, SERVER_UMBRELLA)) {
     v = 32;
   }
