@@ -2469,7 +2469,6 @@ class CephadmAgent(DaemonForm):
                 )
                 time.sleep(delay)
 
-
             if self.mgr_listener.error is not None:
                 raise Error(f'Agent listener stopped: {self.mgr_listener.error}')
 
