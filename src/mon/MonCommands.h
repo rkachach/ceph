@@ -1154,8 +1154,10 @@ COMMAND("osd pool force-remove-snap "
 	"order to cause OSDs to re-trim them.",
 	"osd", "rw")
 COMMAND("osd pool ls "
-	"name=detail,type=CephChoices,strings=detail,req=false",
-	"list pools", "osd", "r")
+	"name=detail,type=CephChoices,strings=detail,req=false "
+	"name=show_all,type=CephBool,req=false",
+	"list pools (with --show-all, list migration source pools in "
+	"addition to the migration chain tips)", "osd", "r")
 COMMAND("osd pool create "
 	"name=pool,type=CephPoolname "
 	"name=pg_num,type=CephInt,range=0,req=false "
@@ -1170,10 +1172,31 @@ COMMAND("osd pool create "
 	"name=autoscale_mode,type=CephChoices,strings=on|off|warn,req=false "
 	"name=bulk,type=CephBool,req=false "
 	"name=target_size_bytes,type=CephInt,range=0,req=false "
-	"name=target_size_ratio,type=CephFloat,range=0.0,req=false "\
-	"name=yes_i_really_mean_it,type=CephBool,req=false"
-	"name=crimson,type=CephBool,req=false",
+	"name=target_size_ratio,type=CephFloat,range=0.0,req=false "
+	"name=yes_i_really_mean_it,type=CephBool,req=false "
+	"name=crimson,type=CephBool,req=false "
+	"name=enable_ec_optimizations,type=CephBool,req=false ",
 	"create pool", "osd", "rw")
+COMMAND("osd pool migrate "
+	"name=pool,type=CephPoolname "
+	"name=pg_num,type=CephInt,range=0,req=false "
+	"name=pgp_num,type=CephInt,range=0,req=false "
+	"name=pool_type,type=CephChoices,strings=replicated|erasure,req=false "
+	"name=erasure_code_profile,type=CephString,req=false,goodchars=[A-Za-z0-9-_.] "
+	"name=rule,type=CephString,req=false "
+	"name=expected_num_objects,type=CephInt,range=0,req=false "
+	"name=size,type=CephInt,range=0,req=false "
+	"name=pg_num_min,type=CephInt,range=0,req=false "
+	"name=pg_num_max,type=CephInt,range=0,req=false "
+	"name=autoscale_mode,type=CephChoices,strings=on|off|warn,req=false "
+	"name=bulk,type=CephBool,req=false "
+	"name=target_size_bytes,type=CephInt,range=0,req=false "
+	"name=target_size_ratio,type=CephFloat,range=0.0,req=false "
+	"name=force_pg_limit,type=CephBool,req=false "
+	"name=yes_i_really_mean_it,type=CephBool,req=false "
+	"name=crimson,type=CephBool,req=false "
+	"name=enable_ec_optimizations,type=CephBool,req=false ",
+	"migrate pool to a new pool while keeping the same name", "osd", "rw")
 COMMAND_WITH_FLAG("osd pool delete "
 	"name=pool,type=CephPoolname "
 	"name=pool2,type=CephPoolname,req=false "
