@@ -255,6 +255,10 @@ from cephadmlib.listing_updaters import (
 from cephadmlib.container_lookup import infer_local_ceph_image, identify
 from ceph.cephadm.d3n_types import D3NCache, D3NCacheError
 from ceph.cephadm.version_entry import UpgradeType, UpgradeStatus, CephVersionEntry
+from ceph.cephadm.license_utils import (
+    get_license_acceptance_key_value_entry_name,
+    generate_license_acceptance_key_value_entry,
+)
 from cephadmlib.user_utils import (
     setup_ssh_user,
     validate_user_exists,
@@ -3818,8 +3822,28 @@ def command_bootstrap(ctx):
         except Exception:
             logger.info('Unable to set up "admin" label; assuming older version of Ceph')
 
+    def bootstrap_accept_ibm_license() -> None:
+        # Used to allow license acceptance without ssh setup,
+        # calling the equivalent orchestrator command to accept
+        # license would lead to failure with --skip-ssh option
+        ceph_version = image_ver or 'unknown_version'
+        out, _, _ = call_throws(ctx, [
+                    ctx.container_engine.path, 'inspect',
+                    '--format', '{{.ID}},{{.RepoDigests}}',
+                    ctx.image])
+        image_id = get_image_info_from_inspect(out.strip(), ctx.image)['image_id']
+        license = _pull_license_from_image(ctx, ctx.image, 'en')
+        entry_key = get_license_acceptance_key_value_entry_name(ceph_version, license)
+        entry_content = generate_license_acceptance_key_value_entry(
+            ceph_version,
+            license,
+            image_id
+        )
+        cli(['config-key', 'set', f'mgr/cephadm/{entry_key}', entry_content])
+        logger.info(f'Accepted license for image with id <{image_id}> with ceph version {ceph_version}')
+
     if ctx.ibm_build:
-        cli(['orch', 'accept-license', '--image', ctx.image])
+        bootstrap_accept_ibm_license()
 
     if ctx.apply_spec:
         logger.info('Applying %s to cluster' % ctx.apply_spec)

@@ -6,12 +6,14 @@ import json
 from ceph.utils import datetime_now
 
 
-def get_license_acceptance_key_value_entry_name(ceph_version: str, license_text: str) -> str:
-    license_hash = hashlib.md5(
+def _license_hash(license_text: str) -> str:
+    return hashlib.md5(
         str(license_text).encode('utf-8'),
         usedforsecurity=False,
     ).hexdigest()
-    return f'{ceph_version.replace(" ", "_")}_license_{license_hash}'
+
+def get_license_acceptance_key_value_entry_name(ceph_version: str, license_text: str) -> str:
+    return f'{ceph_version.replace(" ", "_")}_license_{_license_hash(license_text)}'
 
 
 def generate_license_acceptance_key_value_entry(
@@ -23,5 +25,5 @@ def generate_license_acceptance_key_value_entry(
         'ceph_version': ceph_version,
         'image_id': image_digest,
         'accept_time': str(datetime_now()),
-        'license': license_text
+        'license_hash': _license_hash(license_text)
     })
