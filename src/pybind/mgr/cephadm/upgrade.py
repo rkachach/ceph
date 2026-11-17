@@ -2391,20 +2391,58 @@ class CephadmUpgrade:
         return [(host, successes, failures)
                 for host, (successes, failures) in results.items()]
 
+    def _parallel_upgrade_services(self) -> Set[str]:
+        """
+        Services (service types such as 'rgw', or full service names such as
+        'rgw.foo') listed in the comma-separated
+        mgr/cephadm/parallel_upgrade_services option.
+        """
+        s = str(self.mgr.parallel_upgrade_services or '')
+        return {e.strip() for e in s.split(',') if e.strip()}
+
+    def _upgrades_in_parallel(self, daemon: DaemonDescription, services: Set[str]) -> bool:
+        if not services:
+            return False
+        return (daemon.service_name() in services
+                or daemon_type_to_service(str(daemon.daemon_type)) in services)
+
+    async def _redeploy_daemons_unbatched(
+        self,
+        daemons: List[Tuple[DaemonDescription, bool]],
+        target_image: str
+    ) -> List[Tuple[str, Dict[str, str], Dict[str, str]]]:
+        futures = []
+        for host in self.mgr.cache.get_hosts():
+            daemons_to_upgrade = [d for d in daemons if d[0].hostname == host]
+            futures.append(self._redeploy_daemons_per_host(host, daemons_to_upgrade, target_image))
+        return await gather(*futures)
+
     async def _redeploy_daemons(
         self,
         daemons: List[Tuple[DaemonDescription, bool]],
         target_image: str
     ) -> List[Tuple[str, Dict[str, str], Dict[str, str]]]:
         max_concurrent = self.mgr.max_parallel_daemon_upgrades
-        if 0 < max_concurrent < len(daemons):
-            return await self._redeploy_daemons_in_batches(
-                daemons, target_image, max_concurrent)
-        futures = []
-        for host in self.mgr.cache.get_hosts():
-            daemons_to_upgrade = [d for d in daemons if d[0].hostname == host]
-            futures.append(self._redeploy_daemons_per_host(host, daemons_to_upgrade, target_image))
-        return await gather(*futures)
+        # Daemons of the services in mgr/cephadm/parallel_upgrade_services
+        # ignore max_parallel_daemon_upgrades and are always redeployed in parallel.
+        parallel_services = self._parallel_upgrade_services()
+        parallel_daemons = [d for d in daemons if self._upgrades_in_parallel(d[0], parallel_services)]
+        other_daemons = [d for d in daemons if not self._upgrades_in_parallel(d[0], parallel_services)]
+
+        if not parallel_daemons:
+            if 0 < max_concurrent < len(daemons):
+                return await self._redeploy_daemons_in_batches(
+                    daemons, target_image, max_concurrent)
+            return await self._redeploy_daemons_unbatched(daemons, target_image)
+
+        results = await self._redeploy_daemons_unbatched(parallel_daemons, target_image)
+        if other_daemons:
+            if 0 < max_concurrent < len(other_daemons):
+                results += await self._redeploy_daemons_in_batches(
+                    other_daemons, target_image, max_concurrent)
+            else:
+                results += await self._redeploy_daemons_unbatched(other_daemons, target_image)
+        return results
 
     def _maybe_set_cephx_allowed_ciphers(self) -> None:
         """Set auth_allowed_ciphers for mixed-version upgrade, unless already aes256k-only."""

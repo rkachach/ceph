@@ -470,6 +470,17 @@ class CephadmOrchestrator(orchestrator.Orchestrator, MgrModule):
             'and with all hosts handled concurrently.'
         ),
         Option(
+            'parallel_upgrade_services',
+            type='str',
+            default='',
+            desc='Comma separated list of services (service types such as mds, or '
+            'service names such as mds.myfs) whose daemons are always upgraded in '
+            'parallel within an upgrade pass, ignoring max_parallel_daemon_upgrades. '
+            'Empty by default, in which case max_parallel_daemon_upgrades applies to '
+            'all services. Which daemons a pass picks up (ok-to-stop and similar '
+            'checks) is not affected.'
+        ),
+        Option(
             'max_gateway_upgrades_per_pass',
             type='int',
             default=16,
@@ -771,6 +782,7 @@ class CephadmOrchestrator(orchestrator.Orchestrator, MgrModule):
             self.max_osd_draining_count = 10
             self.max_parallel_osd_upgrades = 16
             self.max_parallel_daemon_upgrades = 1
+            self.parallel_upgrade_services = ''
             self.upgrade_osd_flags = 'noout,noscrub,nodeep-scrub'
             self.max_gateway_upgrades_per_pass = 16
             self.device_enhanced_scan = False

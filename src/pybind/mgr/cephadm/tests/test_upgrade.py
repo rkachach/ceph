@@ -419,6 +419,36 @@ def test_redeploy_daemons_in_batches(cephadm_module: CephadmOrchestrator):
 
 
 @mock.patch("cephadm.serve.CephadmServe._run_cephadm", _run_cephadm('{}'))
+@pytest.mark.parametrize("parallel_services", ['rgw', 'rgw.foo', ' rgw , mon '])
+def test_redeploy_daemons_parallel_upgrade_services(
+        parallel_services: str, cephadm_module: CephadmOrchestrator):
+    cephadm_module.cache.prime_empty_host('host1')
+    cephadm_module.cache.prime_empty_host('host2')
+    # default of 1: sequential, except for the listed services
+    assert cephadm_module.max_parallel_daemon_upgrades == 1
+    cephadm_module.parallel_upgrade_services = parallel_services
+    to_upgrade = _redeploy_entries('rgw.foo.0', 'rgw.foo.1', 'crash.2', 'crash.3')
+
+    with mock.patch.object(
+        cephadm_module.upgrade,
+        '_redeploy_daemons_per_host',
+        side_effect=_per_host_success,
+    ) as per_host:
+        results = cephadm_module.wait_async(
+            cephadm_module.upgrade._redeploy_daemons(to_upgrade, 'target_image'))
+
+    calls = [(c.args[0], [d[0].name() for d in c.args[1]])
+             for c in per_host.call_args_list]
+    # the rgw daemons go out together, the crash daemons one by one
+    assert ('host1', ['rgw.foo.0', 'rgw.foo.1']) in calls
+    assert ('host2', ['crash.2']) in calls
+    assert ('host2', ['crash.3']) in calls
+    assert ('host2', ['crash.2', 'crash.3']) not in calls
+    names = {n for r in results for n in r[1]}
+    assert names == {'rgw.foo.0', 'rgw.foo.1', 'crash.2', 'crash.3'}
+
+
+@mock.patch("cephadm.serve.CephadmServe._run_cephadm", _run_cephadm('{}'))
 def test_redeploy_daemons_stops_at_failed_batch(cephadm_module: CephadmOrchestrator):
     cephadm_module.cache.prime_empty_host('host1')
     cephadm_module.cache.prime_empty_host('host2')
