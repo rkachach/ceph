@@ -110,7 +110,7 @@ export class OverviewHealthCardComponent {
     this.viewPGStates.emit();
   }
 
-  private readonly permissions = this.authStorageService.getPermissions();
+  readonly permissions = this.authStorageService.getPermissions();
 
   readonly summary$: Observable<Summary> = this.summaryService.summaryData$.pipe(
     filter((summary): summary is Summary => !!summary)
