@@ -200,7 +200,9 @@ export class NvmeofGroupFormComponent extends CdForm implements OnInit {
 
                       ssl: group.spec?.ssl,
                       enable_auth: group.spec?.enable_auth,
-                      encryption_key: group.spec?.encryption_key,
+                      enable_encryption:
+                        group.spec?.enable_encryption ?? svcSpec.enable_encryption,
+                      encryption_key: group.spec?.encryption_key || svcSpec.encryption_key,
                       certificate_source:
                         group.spec?.certificate_source ?? svcSpec.certificate_source,
                       custom_sans: group.spec?.custom_sans ?? svcSpec.custom_sans,
@@ -225,6 +227,9 @@ export class NvmeofGroupFormComponent extends CdForm implements OnInit {
     this.existingServiceData = group;
     const spec: Partial<CephServiceAdditionalSpec> = group.spec || {};
     const encryptionKey = spec.encryption_key || '';
+    // enable_encryption is the stored flag. The key can be absent from a listing
+    // even when encryption is on, and a key alone is enough when the flag is omitted.
+    const encryptionEnabled = spec.enable_encryption === true || !!encryptionKey;
     const enableMtls = spec.enable_auth === true;
 
     this.preSelectedHostnames = group.placement?.hosts || [];
@@ -267,7 +272,7 @@ export class NvmeofGroupFormComponent extends CdForm implements OnInit {
     }
 
     this.updateExternalCertValidity();
-    this.groupForm.get('enableEncryption')?.setValue(!!encryptionKey, { emitEvent: true });
+    this.groupForm.get('enableEncryption')?.setValue(encryptionEnabled, { emitEvent: true });
   }
 
   onHostsLoaded(count: number): void {
@@ -352,15 +357,18 @@ export class NvmeofGroupFormComponent extends CdForm implements OnInit {
       }
     }
 
-    if (formValues.enableEncryption || formValues.enable_auth) {
+    if (formValues.enableEncryption) {
+      // The details card reads enable_encryption. Sending only the key leaves
+      // that flag false, so the overview stays Disabled after a successful edit.
+      serviceSpec['enable_encryption'] = true;
       const encryptionKey = formValues.encryptionKey || formValues.encryptionConfig;
       if (encryptionKey) {
         serviceSpec['encryption_key'] = encryptionKey;
       }
     } else if (this.editing) {
-      // Explicitly clear the encryption key when the user disables encryption on an edit.
-      // Omitting the field from the update payload leaves the existing key in place
-      // because the orchestrator performs a merge, not a replace.
+      // Explicitly clear encryption on edit. Omitting the fields leaves the
+      // previous status in place because the orchestrator merges the spec.
+      serviceSpec['enable_encryption'] = false;
       serviceSpec['encryption_key'] = null;
     }
 
@@ -394,6 +402,12 @@ export class NvmeofGroupFormComponent extends CdForm implements OnInit {
           serviceSpec['server_key'] = formValues.serverKey;
         }
       }
+    } else if (this.editing) {
+      // Cephadm keeps the previous value when a field is left out, and
+      // NvmeofServiceSpec turns ssl back on when enable_auth is still true.
+      // Both flags have to be stored as false or the details card stays Enabled.
+      serviceSpec['enable_auth'] = false;
+      serviceSpec['ssl'] = false;
     }
 
     if (this.editing) {
@@ -436,14 +450,15 @@ export class NvmeofGroupFormComponent extends CdForm implements OnInit {
   }
 
   /**
-   * CephServiceService prefixes service_type to service_id.
+   * CephServiceService prefixes service_type onto service_id.
    * Create keeps the target-branch service_id (`nvmeof.<group>`).
-   * Edit reuses the existing service_id so updates do not rename the service.
+   * Edit must send the stored service_id unchanged. Stripping a leading
+   * `nvmeof.` retargets the update (nvmeof.nvmeof.<group> becomes nvmeof.<group>),
+   * so the gateway the details card shows never receives the new mTLS flag.
    */
   private resolveServiceId(groupName: string): string {
     if (this.editing && this.existingServiceData?.service_id) {
-      const existing = this.existingServiceData.service_id as string;
-      return existing.startsWith('nvmeof.') ? existing.slice('nvmeof.'.length) : existing;
+      return this.existingServiceData.service_id as string;
     }
 
     return `nvmeof.${groupName}`;

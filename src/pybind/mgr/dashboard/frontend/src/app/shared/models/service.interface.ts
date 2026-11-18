@@ -111,6 +111,7 @@ export interface CephServiceAdditionalSpec {
   client_secret: string;
   oidc_issuer_url: string;
   enable_auth: boolean;
+  enable_encryption?: boolean;
   encryption_key?: string;
   qat: QatSepcs;
   args: any[]; // any[] because the custom container can have any arguments passed to it.

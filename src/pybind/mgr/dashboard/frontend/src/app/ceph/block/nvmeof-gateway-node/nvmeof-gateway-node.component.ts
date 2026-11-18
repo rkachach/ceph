@@ -437,10 +437,23 @@ export class NvmeofGatewayNodeComponent implements OnInit, OnDestroy, OnChanges 
     this.hostsLoaded.emit(this.count);
   }
 
+  private isEncryptionEnabled(serviceSpec: CephServiceSpec): boolean {
+   
+    const spec = serviceSpec.spec;
+    return spec?.enable_encryption === true || !!spec?.encryption_key;
+  }
+
+  private isMtlsEnabled(serviceSpec: CephServiceSpec): boolean {
+    
+    return serviceSpec.spec?.enable_auth === true;
+  }
+
   private buildGatewayDetails(
     serviceSpec: CephServiceSpec,
     gatewayNodeCount: number
   ): DetailItem[] {
+    const encryptionEnabled = this.isEncryptionEnabled(serviceSpec);
+    const mtlsEnabled = this.isMtlsEnabled(serviceSpec);
     return [
       {
         label: $localize`Gateway name`,
@@ -452,16 +465,15 @@ export class NvmeofGatewayNodeComponent implements OnInit, OnDestroy, OnChanges 
       },
       {
         label: $localize`Encryption`,
-        value: serviceSpec.spec?.encryption_key ? $localize`Enabled` : $localize`Disabled`,
+        value: encryptionEnabled ? $localize`Enabled` : $localize`Disabled`,
         type: 'status',
-        statusIcon: serviceSpec.spec?.encryption_key ? 'success' : 'error'
+        statusIcon: encryptionEnabled ? 'success' : 'error'
       },
       {
         label: $localize`mTLS`,
-        value: serviceSpec.spec?.enable_auth ? $localize`Enabled` : $localize`Disabled`,
+        value: mtlsEnabled ? $localize`Enabled` : $localize`Disabled`,
         type: 'status',
-        statusIcon: serviceSpec.spec?.enable_auth ? 'success' : 'error'
-      
+        statusIcon: mtlsEnabled ? 'success' : 'error'
       }
     ];
   }
