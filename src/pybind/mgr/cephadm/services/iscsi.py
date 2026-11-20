@@ -39,6 +39,7 @@ class IscsiService(CephService):
         assert spec.pool
         self.mgr._check_pool_exists(spec.pool, spec.service_name())
 
+    @classmethod
     def _get_service_dependencies(
         cls,
         mgr: "CephadmOrchestrator",
