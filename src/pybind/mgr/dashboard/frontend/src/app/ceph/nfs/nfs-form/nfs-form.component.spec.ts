@@ -25,14 +25,46 @@ describe('NfsFormComponent', () => {
   let activatedRoute: ActivatedRouteStub;
   let router: Router;
 
+  const nfsClusterListResponse = [
+    {
+      name: 'mynfs',
+      enable_rdma: false,
+      backend: [],
+      virtual_ip: null,
+      placement: {}
+    }
+  ];
+
+  const flushNfsClusterList = () => {
+    const reqs = httpTesting.match(
+      (request) =>
+        request.url === 'api/nfs-ganesha/cluster' && request.params.get('info') === 'true'
+    );
+    expect(reqs.length).toBeGreaterThan(0);
+    reqs.forEach((req) => req.flush(nfsClusterListResponse));
+  };
+
+  const flushFilesystems = () => {
+    const reqs = httpTesting.match('ui-api/nfs-ganesha/cephfs/filesystems');
+    expect(reqs.length).toBeGreaterThan(0);
+    reqs.forEach((req) => req.flush([{ id: 1, name: 'a' }]));
+  };
+
+  const flushClusterQos = () => {
+    httpTesting
+      .match((request) => request.url.startsWith('api/nfs-ganesha/cluster/qos/'))
+      .forEach((req) => req.flush({}));
+  };
+
   configureTestBed({
-    declarations: [NfsFormComponent, NfsFormClientComponent, NfsRateLimitComponent],
+    declarations: [NfsFormComponent, NfsFormClientComponent],
     imports: [
       HttpClientTestingModule,
       ReactiveFormsModule,
       RouterTestingModule,
       CommonModule,
-      NgbTypeaheadModule
+      NgbTypeaheadModule,
+      NfsRateLimitComponent
     ],
     providers: [
       FormatterService,
@@ -43,6 +75,35 @@ describe('NfsFormComponent', () => {
       }
     ]
   });
+
+  const matchSquash = (backendSquashValue: string, uiSquashValue: string) => {
+    component.ngOnInit();
+    flushNfsClusterList();
+    flushFilesystems();
+    httpTesting.expectOne('api/nfs-ganesha/export/mynfs/1').flush({
+      fsal: {
+        name: 'RGW'
+      },
+      export_id: 1,
+      transports: ['TCP', 'UDP'],
+      protocols: [4],
+      clients: [],
+      squash: backendSquashValue,
+      pseudo: '/baz'
+    });
+    // Cluster QoS is part of the edit forkJoin; flushing it completes getData and
+    // may immediately trigger the export QoS request.
+    httpTesting
+      .match((request) => request.url.startsWith('api/nfs-ganesha/cluster/qos/'))
+      .forEach((req) => req.flush({}));
+    httpTesting
+      .match((request) => request.url.startsWith('api/nfs-ganesha/export/qos/'))
+      .forEach((req) => req.flush({}));
+    httpTesting.verify();
+    expect(component.nfsForm.value).toMatchObject({
+      squash: uiSquashValue
+    });
+  };
 
   beforeEach(() => {
     fixture = TestBed.createComponent(NfsFormComponent);
@@ -63,9 +124,9 @@ describe('NfsFormComponent', () => {
   });
 
   it('should create the form', () => {
-    httpTesting.expectOne('api/nfs-ganesha/cluster').flush(['mynfs']);
-    httpTesting.expectOne('api/nfs-ganesha/cluster/qos/mynfs').flush({});
-    httpTesting.expectOne('ui-api/nfs-ganesha/cephfs/filesystems').flush([{ id: 1, name: 'a' }]);
+    flushNfsClusterList();
+    flushFilesystems();
+    flushClusterQos();
     httpTesting.verify();
     expect(component.nfsForm.value).toEqual({
       access_type: 'RW',
@@ -83,9 +144,81 @@ describe('NfsFormComponent', () => {
       subvolume: '',
       subvolume_group: '_nogroup',
       transportTCP: true,
-      transportUDP: true
+      transportUDP: true,
+      transportRDMA: false
     });
     expect(component.nfsForm.get('cluster_id').disabled).toBeFalsy();
+  });
+
+  it('should hide RDMA transport when cluster does not support it', () => {
+    component.resolveClusters([
+      {
+        name: 'no-rdma-cluster',
+        enable_rdma: false,
+        backend: [],
+        virtual_ip: null,
+        placement: {}
+      }
+    ]);
+    expect(component.isSelectedClusterRdmaEnabled()).toBe(false);
+  });
+
+  it('should show RDMA transport when selected cluster supports it', () => {
+    component.allClusters = [
+      { cluster_id: 'rdma-cluster', enable_rdma: true },
+      { cluster_id: 'no-rdma-cluster', enable_rdma: false }
+    ];
+    component.nfsForm.get('cluster_id').setValue('rdma-cluster');
+    expect(component.isSelectedClusterRdmaEnabled()).toBe(true);
+  });
+
+  it('should pre-select cluster from route param (selected row)', () => {
+    component.isEdit = false;
+    component.selectedClusterId = 'second-cluster';
+    component.resolveClusters([
+      {
+        name: 'first-cluster',
+        enable_rdma: false,
+        backend: [],
+        virtual_ip: null,
+        placement: {}
+      },
+      {
+        name: 'second-cluster',
+        enable_rdma: true,
+        backend: [],
+        virtual_ip: null,
+        placement: {}
+      }
+    ]);
+    flushClusterQos();
+    expect(component.nfsForm.get('cluster_id').value).toBe('second-cluster');
+    expect(component.isSelectedClusterRdmaEnabled()).toBe(true);
+    expect(component.nfsForm.get('transportRDMA').value).toBe(true);
+  });
+
+  it('should auto-select the first cluster when no cluster context provided', () => {
+    component.isEdit = false;
+    component.selectedClusterId = '';
+    component.nfsForm.get('cluster_id').setValue('');
+    component.resolveClusters([
+      {
+        name: 'first-cluster',
+        enable_rdma: false,
+        backend: [],
+        virtual_ip: null,
+        placement: {}
+      },
+      {
+        name: 'second-cluster',
+        enable_rdma: true,
+        backend: [],
+        virtual_ip: null,
+        placement: {}
+      }
+    ]);
+    flushClusterQos();
+    expect(component.nfsForm.get('cluster_id').value).toBe('first-cluster');
   });
 
   it('should prepare data when selecting an cluster', () => {
@@ -107,9 +240,10 @@ describe('NfsFormComponent', () => {
 
   it('should match backend squash values with ui values', () => {
     component.isEdit = true;
-    expect(component.nfsForm.value).toMatchObject({
-      squash: 'no_root_squash'
-    });
+    matchSquash('none', 'no_root_squash');
+    matchSquash('all', 'all_squash');
+    matchSquash('rootid', 'root_id_squash');
+    matchSquash('root', 'root_squash');
   });
 
   describe('should submit request', () => {
@@ -200,6 +334,66 @@ describe('NfsFormComponent', () => {
         squash: 'no_root_squash',
         transports: ['TCP', 'UDP']
       });
+    });
+
+    it('should navigate to the cluster overview after create', () => {
+      const navigateSpy = spyOn(router, 'navigate');
+      activatedRoute.setParams({ cluster_id: undefined, export_id: undefined });
+      component.submitAction();
+
+      httpTesting.expectOne('api/nfs-ganesha/export').flush({});
+      expect(navigateSpy).toHaveBeenCalledWith(['/cephfs/nfs/cluster', 'cluster1']);
+    });
+
+    it('should navigate to the cluster overview after edit', () => {
+      const navigateSpy = spyOn(router, 'navigate');
+      activatedRoute.setParams({ cluster_id: 'cluster1', export_id: '1' });
+      component.isEdit = true;
+      component.cluster_id = 'cluster1';
+      component.export_id = '1';
+      component.nfsForm.patchValue({ export_id: 1 });
+      component.submitAction();
+
+      httpTesting.expectOne('api/nfs-ganesha/export/cluster1/1').flush({});
+      expect(navigateSpy).toHaveBeenCalledWith(['/cephfs/nfs/cluster', 'cluster1']);
+    });
+
+    it('should wait for async export task before applying rate limits on 202', () => {
+      const navigateSpy = spyOn(router, 'navigate');
+      const subscribeSpy = spyOn(component['taskManagerService'], 'subscribe');
+      activatedRoute.setParams({ cluster_id: undefined, export_id: undefined });
+      component.submitAction();
+
+      httpTesting
+        .expectOne('api/nfs-ganesha/export')
+        .flush({}, { status: 202, statusText: 'Accepted' });
+      expect(subscribeSpy).toHaveBeenCalledWith(
+        'nfs/create',
+        jasmine.objectContaining({ cluster_id: 'cluster1' }),
+        jasmine.any(Function)
+      );
+      expect(navigateSpy).not.toHaveBeenCalled();
+
+      const onFinished = subscribeSpy.calls.mostRecent().args[2];
+      onFinished({ success: true });
+      expect(navigateSpy).toHaveBeenCalledWith(['/cephfs/nfs/cluster', 'cluster1']);
+    });
+
+    it('should reset submit state when async export task fails', () => {
+      const navigateSpy = spyOn(router, 'navigate');
+      const subscribeSpy = spyOn(component['taskManagerService'], 'subscribe');
+      activatedRoute.setParams({ cluster_id: undefined, export_id: undefined });
+      component.submitAction();
+
+      httpTesting
+        .expectOne('api/nfs-ganesha/export')
+        .flush({}, { status: 202, statusText: 'Accepted' });
+
+      const onFinished = subscribeSpy.calls.mostRecent().args[2];
+      onFinished({ success: false });
+
+      expect(navigateSpy).not.toHaveBeenCalled();
+      expect(component.nfsForm.errors).toEqual({ cdSubmitButton: true });
     });
   });
 

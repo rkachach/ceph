@@ -5,208 +5,96 @@
     [formGroup]="rateLimitForm"
     novalidate
   >
-    <!-- Cluster QOS Disabled Information -->
-    @if (clusterQosDisabled || clusterIopsDisabled) {
-      <cd-alert-panel
-        type="info"
-        class="me-1"
-        spacingClass="mt-1"
-        i18n
-        >Cluster-level IOPS or bandwidth control is disabled, so export-level settings for the
-        disabled module won't apply, even if enabled.
-      </cd-alert-panel>
+    <!-- Apply limit to - dropdown at top (only for cluster type) -->
+    @if (type === nfsType?.cluster) {
+      <div class="form-item">
+        <cds-select
+          formControlName="qos_type"
+          label="Apply limit to"
+          i18n-label
+          id="qos_type"
+          (change)="registerQoSChange($event.target.value)"
+        >
+          @for (t of qosType; track t.value) {
+            <option [value]="t.value">{{ t.key }}</option>
+          }
+        </cds-select>
+        @if (rateLimitForm.showError('qos_type', formDir, 'required')) {
+          <span
+            class="invalid-feedback"
+            i18n
+            >This field is required.</span
+          >
+        }
+      </div>
     }
-    @if (showDisableWarning) {
-      <cd-alert-panel
-        type="info"
-        class="me-1"
-        spacingClass="mt-1"
-        i18n
-        >Disable QOS will set QOS Bandwidth limit to Maximum.
-      </cd-alert-panel>
-    }
-    @if (showQostypeChangeNote) {
-      <cd-alert-panel
-        type="info"
-        class="me-1"
-        spacingClass="mt-1"
-        i18n
-        >If changing from already set one then please make sure to update exports bandwidths
-        according to qos type.
-      </cd-alert-panel>
-    }
-    <!-- qos_type is perclient, then can't enable export level qos -->
+
+    <!-- Bandwidth limit -->
     @if (
       type === nfsType?.cluster ||
       (type === nfsType?.export && nfsClusterData?.qos_type !== qosTypeValue?.PerClient && allowQoS)
     ) {
       <div class="form-item">
-        <cds-checkbox
-          id="enable_qos"
-          type="checkbox"
-          (checkedChange)="showMaxBwNote('bw')"
-          formControlName="enable_qos"
+        <div
+          class="cds--type-heading-compact-01"
           i18n
-          >Enable Bandwidth QOS</cds-checkbox
         >
-      </div>
-    }
-    @if (showMaxBw) {
-      <span i18n>Disable QOS will set QOS Bandwidth limit to Maximum.</span>
-    }
-    <!-- QoS Type Selection -->
-    @if (rateLimitForm.getValue('enable_qos') && type !== nfsType?.export) {
-      <div class="form-item">
-        <cds-select
-          formControlName="qos_type"
-          for="qos_type"
-          label="Bandwidth QOS Type"
-          id="qos_type"
-          [helperText]="qosTypeHelper"
-          (change)="registerQoSChange($event.target.value)"
-          [invalid]="
-            rateLimitForm.controls.qos_type.invalid && rateLimitForm.controls.qos_type.dirty
-          "
-          [invalidText]="qos_error"
+          Bandwidth limit
+        </div>
+        <p
+          class="cds--type-body-compact-01 cds-mt-3"
+          i18n
         >
-          @if (qosType === null) {
-            <option value="">Loading...</option>
-          }
-          @if (qosType !== null && qosType.length === 0) {
-            <option
-              i18n
-              value=""
-            >
-              -- No Bandwidth QOS type available --
-            </option>
-          }
-          @if (qosType.length > 0) {
-            <option
-              i18n
-              value=""
-            >
-              -- Select a Bandwidth QOS Type --
-            </option>
-          }
-          @for (type of qosType; track type) {
-            <option
-              i18n
-              [value]="type.value"
-            >
-              {{ type.key }}
-            </option>
-          }
-        </cds-select>
-        <ng-template #qosTypeHelper>
-          @if (rateLimitForm.getValue('qos_type')) {
-            <span>
-              {{ getQoSTypeHelper(rateLimitForm.getValue('qos_type')) }}
-            </span>
-          }
-        </ng-template>
-        <ng-template #qos_error>
-          @if (rateLimitForm.showError('qos_type', formDir, 'qosTypeInvalid')) {
-            <span
-              class="invalid-feedback"
-              i18n
-              >QOS type should be same for bandwidth and IOPS control.</span
-            >
-          }
-        </ng-template>
+          Limit the amount of data transferred each second.
+        </p>
+        <cds-toggle
+          [checked]="bwEnabled"
+          (checkedChange)="onBandwidthToggle()"
+          size="sm"
+          [onText]="toggleOnText"
+          [offText]="toggleOffText"
+          ariaLabel="Bandwidth limit"
+          i18n-ariaLabel
+        ></cds-toggle>
       </div>
-    }
-    <!-- Export and Client Bandwidth Settings Based on QoS Type -->
-    @if (
-      rateLimitForm?.getValue('enable_qos') &&
-      (qosTypeVal === qosTypeValue?.PerShare || qosTypeVal === qosTypeValue?.PerSharePerClient)
-    ) {
-      <div class="form-group row">
-        <cds-text-label
-          for="max_export_read_bw"
+
+      <!-- Bandwidth Settings: Shares -->
+      @if (
+        bwEnabled &&
+        (qosTypeVal === qosTypeValue?.PerShare || qosTypeVal === qosTypeValue?.PerSharePerClient)
+      ) {
+        <div
+          class="cds--type-heading-compact-01 cds-mt-5"
           i18n
-          i18n-helperText
-          helperText="Limits the maximum bandwidth that can be used for export read per second"
-          cdRequiredField="Export read bandwidth"
-          [invalid]="
-            rateLimitForm.controls.max_export_read_bw.invalid &&
-            rateLimitForm.controls.max_export_read_bw.dirty
-          "
-          [invalidText]="Export_readbw_Error"
-          >Export Read Bandwidth
-          <input
-            cdsText
-            type="text"
-            placeholder="Export read bandwidth..."
-            i18n-placeholder
-            id="max_export_read_bw"
-            name="max_export_read_bw"
-            formControlName="max_export_read_bw"
-            [invalid]="
-              rateLimitForm.controls.max_export_read_bw.invalid &&
-              rateLimitForm.controls.max_export_read_bw.dirty
-            "
-            [ngDataReady]="ngDataReady"
-            defaultEmptyValue="true"
-            defaultUnit="b"
-            cdDimlessBinaryPerSecond
-          />
-        </cds-text-label>
-        <ng-template #Export_readbw_Error>
-          @if (rateLimitForm.showError('max_export_read_bw', formDir, 'required')) {
-            <span
-              class="invalid-feedback"
-              i18n
-              >This field is required.</span
-            >
-          }
-          @if (rateLimitForm.showError('max_export_read_bw', formDir, 'rateByteMaxSize')) {
-            <span
-              class="invalid-feedback"
-              i18n
-              >The value is not valid.</span
-            >
-          }
-          @if (rateLimitForm.showError('max_export_read_bw', formDir, 'min')) {
-            <span
-              class="invalid-feedback"
-              i18n
-              >Enter a positive number.</span
-            >
-          }
-        </ng-template>
-      </div>
-      <div class="form-group row">
-        <cds-text-label
-          for="max_export_write_bw"
-          i18n
-          i18n-helperText
-          helperText="Limits the maximum bandwidth that can be used for export write per second"
-          cdRequiredField="Export write bandwidth"
-          [invalid]="
-            rateLimitForm.controls.max_export_write_bw.invalid &&
-            rateLimitForm.controls.max_export_write_bw.dirty
-          "
-          [invalidText]="Export_writebw_Error"
-          >Export Write Bandwidth
-          <input
-            cdsText
-            type="text"
-            placeholder="Export write bandwidth..."
-            i18n-placeholder
-            id="max_export_write_bw"
-            name="max_export_write_bw"
-            formControlName="max_export_write_bw"
-            [invalid]="
-              rateLimitForm.controls.max_export_write_bw.invalid &&
-              rateLimitForm.controls.max_export_write_bw.dirty
-            "
-            [ngDataReady]="ngDataReady"
-            defaultEmptyValue="true"
-            defaultUnit="b"
-            cdDimlessBinaryPerSecond
-          />
-        </cds-text-label>
-        <ng-template #Export_writebw_Error>
+        >
+          Shares
+        </div>
+        <div class="form-item cds-mt-3">
+          <div class="form-item-append">
+            <div class="form-col">
+              <cds-number
+                formControlName="max_export_write_bw"
+                cdValidate
+                #exportWriteBwRef="cdValidate"
+                label="Maximum write bandwidth"
+                i18n-label
+                [min]="1"
+                [invalid]="exportWriteBwRef.isInvalid"
+              ></cds-number>
+            </div>
+            <div class="form-col-unit">
+              <cds-select
+                formControlName="max_export_write_bw_unit"
+                label=" "
+                id="max_export_write_bw_unit"
+                (change)="rateLimitForm.get('max_export_write_bw').updateValueAndValidity()"
+              >
+                @for (unit of bwUnits; track unit) {
+                  <option [value]="unit">{{ unit }}</option>
+                }
+              </cds-select>
+            </div>
+          </div>
           @if (rateLimitForm.showError('max_export_write_bw', formDir, 'required')) {
             <span
               class="invalid-feedback"
@@ -214,119 +102,113 @@
               >This field is required.</span
             >
           }
-          @if (rateLimitForm.showError('max_export_write_bw', formDir, 'rateByteMaxSize')) {
+          @if (rateLimitForm.get('max_export_write_bw').hasError('bwMinSize')) {
             <span
               class="invalid-feedback"
               i18n
-              >The value is not valid.</span
+              >Minimum bandwidth is 128 KiB/s.</span
             >
           }
-          @if (rateLimitForm.showError('max_export_write_bw', formDir, 'min')) {
+          @if (rateLimitForm.get('max_export_write_bw').hasError('bwMaxSize')) {
             <span
               class="invalid-feedback"
               i18n
-              >Enter a positive number.</span
+              >Maximum bandwidth is 100 GiB/s.</span
             >
           }
-        </ng-template>
-      </div>
-    }
-    @if (
-      rateLimitForm?.getValue('enable_qos') &&
-      ((type === nfsType?.cluster &&
-        (qosTypeVal === qosTypeValue?.PerClient ||
-          qosTypeVal === qosTypeValue?.PerSharePerClient)) ||
-        (type === nfsType?.export &&
-          qosTypeVal !== qosTypeValue?.PerClient &&
-          qosTypeVal !== qosTypeValue?.PerShare))
-    ) {
-      <div class="form-group row">
-        <cds-text-label
-          for="max_client_read_bw"
-          i18n
-          i18n-helperText
-          helperText="Limits the maximum bandwidth that client can use for read per second"
-          cdRequiredField="Client read bandwidth"
-          [invalid]="
-            rateLimitForm.controls.max_client_read_bw.invalid &&
-            rateLimitForm.controls.max_client_read_bw.dirty
-          "
-          [invalidText]="client_read_bw_Error"
-          >Client Read Bandwidth
-          <input
-            cdsText
-            type="text"
-            id="max_client_read_bw"
-            name="max_client_read_bw"
-            formControlName="max_client_read_bw"
-            placeholder="Client read bandwidth..."
-            i18n-placeholder
-            [invalid]="
-              rateLimitForm.controls.max_client_read_bw.invalid &&
-              rateLimitForm.controls.max_client_read_bw.dirty
-            "
-            [ngDataReady]="ngDataReady"
-            defaultEmptyValue="true"
-            defaultUnit="b"
-            cdDimlessBinaryPerSecond
-          />
-        </cds-text-label>
-        <ng-template #client_read_bw_Error>
-          @if (rateLimitForm.showError('max_client_read_bw', formDir, 'required')) {
+        </div>
+        <div class="form-item">
+          <div class="form-item-append">
+            <div class="form-col">
+              <cds-number
+                formControlName="max_export_read_bw"
+                cdValidate
+                #exportReadBwRef="cdValidate"
+                label="Maximum read bandwidth"
+                i18n-label
+                [min]="1"
+                [invalid]="exportReadBwRef.isInvalid"
+              ></cds-number>
+            </div>
+            <div class="form-col-unit">
+              <cds-select
+                formControlName="max_export_read_bw_unit"
+                label=" "
+                id="max_export_read_bw_unit"
+                (change)="rateLimitForm.get('max_export_read_bw').updateValueAndValidity()"
+              >
+                @for (unit of bwUnits; track unit) {
+                  <option [value]="unit">{{ unit }}</option>
+                }
+              </cds-select>
+            </div>
+          </div>
+          @if (rateLimitForm.showError('max_export_read_bw', formDir, 'required')) {
             <span
               class="invalid-feedback"
               i18n
               >This field is required.</span
             >
           }
-          @if (rateLimitForm.showError('max_client_read_bw', formDir, 'rateByteMaxSize')) {
+          @if (rateLimitForm.get('max_export_read_bw').hasError('bwMinSize')) {
             <span
               class="invalid-feedback"
               i18n
-              >The value is not valid.</span
+              >Minimum bandwidth is 128 KiB/s.</span
             >
           }
-          @if (rateLimitForm.showError('max_client_read_bw', formDir, 'min')) {
+          @if (rateLimitForm.get('max_export_read_bw').hasError('bwMaxSize')) {
             <span
               class="invalid-feedback"
               i18n
-              >Enter a positive number.</span
+              >Maximum bandwidth is 100 GiB/s.</span
             >
           }
-        </ng-template>
-      </div>
-      <div class="form-group row">
-        <cds-text-label
-          for="max_client_write_bw"
+        </div>
+      }
+
+      <!-- Bandwidth Settings: Clients -->
+      @if (
+        bwEnabled &&
+        ((type === nfsType?.cluster &&
+          (qosTypeVal === qosTypeValue?.PerClient ||
+            qosTypeVal === qosTypeValue?.PerSharePerClient)) ||
+          (type === nfsType?.export &&
+            qosTypeVal !== qosTypeValue?.PerClient &&
+            qosTypeVal !== qosTypeValue?.PerShare))
+      ) {
+        <div
+          class="cds--type-heading-compact-01 cds-mt-5 cds-mb-3"
           i18n
-          i18n-helperText
-          helperText="Limits the maximum bandwidth that client can use for write per second"
-          cdRequiredField="Client write bandwidth"
-          [invalid]="
-            rateLimitForm.controls.max_client_write_bw.invalid &&
-            rateLimitForm.controls.max_client_write_bw.dirty
-          "
-          [invalidText]="client_write_bw_Error"
-          >Client Write Bandwidth
-          <input
-            cdsText
-            type="text"
-            placeholder="Client write bandwidth..."
-            i18n-placeholder
-            id="max_client_write_bw"
-            name="max_client_write_bw"
-            formControlName="max_client_write_bw"
-            [invalid]="
-              rateLimitForm.controls.max_client_write_bw.invalid &&
-              rateLimitForm.controls.max_client_write_bw.dirty
-            "
-            [ngDataReady]="ngDataReady"
-            defaultEmptyValue="true"
-            defaultUnit="b"
-            cdDimlessBinaryPerSecond
-          />
-        </cds-text-label>
-        <ng-template #client_write_bw_Error>
+        >
+          Clients
+        </div>
+        <div class="form-item">
+          <div class="form-item-append">
+            <div class="form-col">
+              <cds-number
+                formControlName="max_client_write_bw"
+                cdValidate
+                #clientWriteBwRef="cdValidate"
+                label="Maximum write bandwidth"
+                i18n-label
+                [min]="1"
+                [invalid]="clientWriteBwRef.isInvalid"
+              ></cds-number>
+            </div>
+            <div class="form-col-unit">
+              <cds-select
+                formControlName="max_client_write_bw_unit"
+                label=" "
+                id="max_client_write_bw_unit"
+                (change)="rateLimitForm.get('max_client_write_bw').updateValueAndValidity()"
+              >
+                @for (unit of bwUnits; track unit) {
+                  <option [value]="unit">{{ unit }}</option>
+                }
+              </cds-select>
+            </div>
+          </div>
           @if (rateLimitForm.showError('max_client_write_bw', formDir, 'required')) {
             <span
               class="invalid-feedback"
@@ -334,132 +216,131 @@
               >This field is required.</span
             >
           }
-          @if (rateLimitForm.showError('max_client_write_bw', formDir, 'rateByteMaxSize')) {
+          @if (rateLimitForm.get('max_client_write_bw').hasError('bwMinSize')) {
             <span
               class="invalid-feedback"
               i18n
-              >The value is not valid.</span
+              >Minimum bandwidth is 128 KiB/s.</span
             >
           }
-          @if (rateLimitForm.showError('max_client_write_bw', formDir, 'min')) {
+          @if (rateLimitForm.get('max_client_write_bw').hasError('bwMaxSize')) {
             <span
               class="invalid-feedback"
               i18n
-              >Enter a positive number.</span
+              >Maximum bandwidth is 100 GiB/s.</span
             >
           }
-        </ng-template>
-      </div>
+        </div>
+        <div class="form-item">
+          <div class="form-item-append">
+            <div class="form-col">
+              <cds-number
+                formControlName="max_client_read_bw"
+                cdValidate
+                #clientReadBwRef="cdValidate"
+                label="Maximum read bandwidth"
+                i18n-label
+                [min]="1"
+                [invalid]="clientReadBwRef.isInvalid"
+              ></cds-number>
+            </div>
+            <div class="form-col-unit">
+              <cds-select
+                formControlName="max_client_read_bw_unit"
+                label=" "
+                id="max_client_read_bw_unit"
+                (change)="rateLimitForm.get('max_client_read_bw').updateValueAndValidity()"
+              >
+                @for (unit of bwUnits; track unit) {
+                  <option [value]="unit">{{ unit }}</option>
+                }
+              </cds-select>
+            </div>
+          </div>
+          @if (rateLimitForm.showError('max_client_read_bw', formDir, 'required')) {
+            <span
+              class="invalid-feedback"
+              i18n
+              >This field is required.</span
+            >
+          }
+          @if (rateLimitForm.get('max_client_read_bw').hasError('bwMinSize')) {
+            <span
+              class="invalid-feedback"
+              i18n
+              >Minimum bandwidth is 128 KiB/s.</span
+            >
+          }
+          @if (rateLimitForm.get('max_client_read_bw').hasError('bwMaxSize')) {
+            <span
+              class="invalid-feedback"
+              i18n
+              >Maximum bandwidth is 100 GiB/s.</span
+            >
+          }
+        </div>
+      }
     }
-    <!-- qos_type is perclient, then can't enable export level qos -->
+
+    <!-- IOPS limit -->
     @if (
       type === nfsType?.cluster ||
       (type === nfsType?.export &&
         nfsClusterData?.qos_type !== qosTypeValue?.PerClient &&
         allowIops)
     ) {
-      <div class="form-item">
-        <cds-checkbox
-          id="enable_ops"
-          type="checkbox"
-          (checkedChange)="showMaxBwNote('iops')"
-          formControlName="enable_ops"
+      <div class="form-item cds-mt-5">
+        <div
+          class="cds--type-heading-compact-01"
           i18n
-          >Enable IOPS QOS</cds-checkbox
         >
-      </div>
-    }
-    @if (showMaxBw) {
-      <span i18n>Disable QOS will set QOS Bandwidth limit to Maximum.</span>
-    }
-    <!-- IOPS Type Selection -->
-    @if (rateLimitForm.getValue('enable_ops') && type !== nfsType?.export) {
-      <div class="form-item">
-        <cds-select
-          formControlName="qos_type_ops"
-          for="qos_type_ops"
-          label="IOPS QOS Type"
-          i18n-label
-          id="qos_type_ops"
-          i18n-helperText
-          [helperText]="qosiopsTypeHelper"
-          [skeleton]="qosIopsType === null"
-          (change)="registerQoSIOPSChange($event.target.value)"
-          [invalid]="
-            rateLimitForm.controls.qos_type_ops.invalid && rateLimitForm.controls.qos_type_ops.dirty
-          "
-          [invalidText]="qos_ops_error"
+          IOPS limit
+        </div>
+        <p
+          class="cds--type-body-compact-01 cds-mt-3"
+          i18n
         >
-          @if (qosIopsType === null) {
-            <option value="">Loading...</option>
-          }
-          @if (qosIopsType !== null && qosIopsType.length === 0) {
-            <option
-              i18n
-              value=""
-            >
-              -- No IOPS QOS type available --
-            </option>
-          }
-          @if (qosIopsType !== null && qosIopsType.length > 0) {
-            <option
-              i18n
-              value=""
-            >
-              -- Select a IOPS QOS Type --
-            </option>
-          }
-          @for (type of qosIopsType; track type) {
-            <option
-              i18n
-              [value]="type.value"
-            >
-              {{ type.key }}
-            </option>
-          }
-        </cds-select>
-        <ng-template #qosiopsTypeHelper>
-          @if (rateLimitForm.getValue('qos_type_ops')) {
-            <span>
-              {{ getQoSTypeIOPsHelper(rateLimitForm.getValue('qos_type_ops')) }}
-            </span>
-          }
-        </ng-template>
-        <ng-template #qos_ops_error>
-          @if (rateLimitForm.showError('qos_type_ops', formDir, 'qosTypeInvalid')) {
-            <span
-              class="invalid-feedback"
-              i18n
-              >QOS type should be same for bandwidth and IOPS control.</span
-            >
-          }
-        </ng-template>
+          Set the maximum number of I/O operations allowed per second.
+        </p>
+        <cds-toggle
+          [checked]="iopsEnabled"
+          (checkedChange)="onIopsToggle()"
+          size="sm"
+          [onText]="toggleOnText"
+          [offText]="toggleOffText"
+          ariaLabel="IOPS limit"
+          i18n-ariaLabel
+        ></cds-toggle>
       </div>
-    }
-    <!-- Export and Client IOPS Settings Based on IOPS Type -->
-    @if (
-      rateLimitForm?.getValue('enable_ops') &&
-      (qosiopsTypeVal === qosTypeValue?.PerShare ||
-        qosiopsTypeVal === qosTypeValue?.PerSharePerClient)
-    ) {
-      <div>
-        <div class="form-group row">
+
+      <!-- IOPS Settings: Shares -->
+      @if (
+        iopsEnabled &&
+        (qosTypeVal === qosTypeValue?.PerShare || qosTypeVal === qosTypeValue?.PerSharePerClient)
+      ) {
+        <div
+          class="cds--type-heading-compact-01 cds-mt-5"
+          i18n
+        >
+          Shares
+        </div>
+        <div class="form-item cds-mt-3">
           <cds-text-label
             for="max_export_iops"
             i18n
             i18n-helperText
-            helperText="Limits the maximum IOPS that can be used for export read per second"
-            cdRequiredField="Export IOPS"
+            helperText="Enter a value from 10 to 1,638,400."
+            cdRequiredField="Maximum IOPS per share"
             [invalid]="
               rateLimitForm.controls.max_export_iops.invalid &&
               rateLimitForm.controls.max_export_iops.dirty
             "
             [invalidText]="Export_iops_Error"
-            >Export IOPS
+            >Maximum IOPS per share
             <input
               cdsText
               type="number"
-              placeholder="Export IOPS..."
+              placeholder="Maximum IOPS per share"
               i18n-placeholder
               id="max_export_iops"
               name="max_export_iops"
@@ -483,48 +364,54 @@
               <span
                 class="invalid-feedback"
                 i18n
-                >Minimum value is 10 IOPS.
-              </span>
+                >Minimum value is 10 IOPS.</span
+              >
             }
             @if (rateLimitForm.get('max_export_iops').hasError('max')) {
               <span
                 class="invalid-feedback"
                 i18n
-                >Maximum value is 1,638,400 IOPS.
-              </span>
+                >Maximum value is 1,638,400 IOPS.</span
+              >
             }
           </ng-template>
         </div>
-      </div>
-    }
-    @if (
-      rateLimitForm?.getValue('enable_ops') &&
-      ((type === nfsType?.cluster &&
-        (qosiopsTypeVal === qosTypeValue?.PerClient ||
-          qosiopsTypeVal === qosTypeValue?.PerSharePerClient)) ||
-        (type === nfsType?.export &&
-          qosiopsTypeVal !== qosTypeValue?.PerClient &&
-          qosiopsTypeVal !== qosTypeValue?.PerShare))
-    ) {
-      <div>
-        <div class="form-group row">
+      }
+
+      <!-- IOPS Settings: Clients -->
+      @if (
+        iopsEnabled &&
+        ((type === nfsType?.cluster &&
+          (qosTypeVal === qosTypeValue?.PerClient ||
+            qosTypeVal === qosTypeValue?.PerSharePerClient)) ||
+          (type === nfsType?.export &&
+            qosTypeVal !== qosTypeValue?.PerClient &&
+            qosTypeVal !== qosTypeValue?.PerShare))
+      ) {
+        <div
+          class="cds--type-heading-compact-01 cds-mt-5 cds-mb-3"
+          i18n
+        >
+          Clients
+        </div>
+        <div class="form-item cds-mt-3">
           <cds-text-label
             for="max_client_iops"
             i18n
             i18n-helperText
-            helperText="Limits the maximum IOPS"
-            cdRequiredField="Client IOPS"
+            helperText="Enter a value from 10 to 1,638,400."
+            cdRequiredField="Maximum IOPS per client"
             [invalid]="
               rateLimitForm.controls.max_client_iops.invalid &&
               rateLimitForm.controls.max_client_iops.dirty
             "
             [invalidText]="Client_iops_Error"
           >
-            Client IOPS
+            Maximum IOPS per client
             <input
               cdsText
               type="number"
-              placeholder="Client IOPS..."
+              placeholder="Maximum IOPS per client"
               i18n-placeholder
               name="max_client_iops"
               formControlName="max_client_iops"
@@ -546,19 +433,19 @@
               <span
                 class="invalid-feedback"
                 i18n
-                >Minimum value is 10 IOPS.
-              </span>
+                >Minimum value is 10 IOPS.</span
+              >
             }
             @if (rateLimitForm.get('max_client_iops').hasError('max')) {
               <span
                 class="invalid-feedback"
                 i18n
-                >Maximum value is 1,638,400 IOPS.
-              </span>
+                >Maximum value is 1,638,400 IOPS.</span
+              >
             }
           </ng-template>
         </div>
-      </div>
+      }
     }
   </form>
 }

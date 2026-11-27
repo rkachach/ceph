@@ -1,9 +1,10 @@
 import enum
 import logging
 import threading
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple, Union, cast
 import yaml
 
+from ceph.deployment.service_spec import IngressSpec, PlacementSpec, SpecValidationError
 import object_format
 import orchestrator
 from mgr_module import CLICheckNonemptyFileInput, MgrModule, Option
@@ -12,9 +13,10 @@ from orchestrator.module import IngressType
 
 from .cli import NFSCLICommand
 from .cluster import NFSCluster
+from .exception import ClusterNotFound, NFSInvalidOperation
 from .export import AppliedExportResults, ExportMgr
 from .qos_conf import QOSBandwidthControl, QOSOpsControl, QOSType, UserQoSType
-from .utils import available_clusters, cephfs_client_for_mgr
+from .utils import available_clusters, cephfs_client_for_mgr, get_nfs_spec_for_cluster
 
 log = logging.getLogger(__name__)
 
@@ -24,6 +26,89 @@ class Delegation(enum.Enum):
     ro = "ro"
     rw = "rw"
     none = "none"
+
+
+def _parse_host_ip_pairs(addr_pairs: Optional[str]) -> Optional[Dict[str, str]]:
+    """Parse CLI 'host:ip,host:ip' strings into a host->ip mapping."""
+    if not addr_pairs:
+        return None
+    ip_addrs: Dict[str, str] = {}
+    for pair in addr_pairs.split(','):
+        if ':' in pair:
+            host, ip = pair.split(':', 1)
+            ip_addrs[host.strip()] = ip.strip()
+    return ip_addrs
+
+
+def _normalize_placement(placement: Optional[Union[str, Dict]]) -> Optional[str]:
+    """Normalise a placement that may arrive as a dict (JSON, from the dashboard)
+    or as a placement string (from the CLI).  Dicts are parsed and validated by
+    PlacementSpec.from_json() and returned in the string form accepted by
+    PlacementSpec.from_string()."""
+    if placement is None or isinstance(placement, str):
+        return placement
+    if not isinstance(placement, dict):
+        raise NFSInvalidOperation(f"Invalid placement: {placement!r}")
+    try:
+        # from_json keeps regex host_pattern objects; pretty_str() is what
+        # PlacementSpec.from_string() understands (e.g. "regex:nfs-.*").
+        return PlacementSpec.from_json(placement).pretty_str() or '1'
+    except SpecValidationError as e:
+        raise NFSInvalidOperation(f"Invalid placement: {e}")
+
+
+def _normalize_bind_addrs(
+        bind_addrs: Optional[Union[str, List[Dict[str, str]]]]
+) -> Optional[str]:
+    """Normalise bind addresses to the CLI 'host:ip,host:ip' string that
+    _parse_host_ip_pairs() and create_nfs_cluster() expect.
+
+    Accepts either:
+    * a pre-formatted string (CLI path) — returned as-is
+    * a list of dicts with 'hostname'/'host' and 'ip'/'address' keys (dashboard path)
+    """
+    if not bind_addrs:
+        return None
+    if isinstance(bind_addrs, str):
+        return bind_addrs
+    pairs = []
+    for entry in bind_addrs:
+        hostname = (entry.get('hostname') or entry.get('host') or '').strip()
+        ip = (entry.get('ip') or entry.get('address') or '').strip()
+        if hostname and ip:
+            pairs.append(f'{hostname}:{ip}')
+    return ','.join(pairs) if pairs else None
+
+
+def _normalize_networks(
+        networks: Optional[Union[str, List[str]]]
+) -> Optional[List[str]]:
+    """Strip whitespace from CIDR entries.  Accepts a bare string or a list."""
+    if networks is None:
+        return None
+    if isinstance(networks, str):
+        networks = [networks]
+    cleaned = [n.strip() for n in networks if n and str(n).strip()]
+    # Preserve [] so edit can clear networks; None still means "omit/unchanged".
+    return cleaned
+
+
+def _normalize_ingress_mode(
+        mode: Optional[Union[str, 'IngressType']]
+) -> Optional['IngressType']:
+    """Accept an IngressType or its string representation."""
+    if mode is None:
+        return None
+    if isinstance(mode, IngressType):
+        return mode
+    try:
+        return IngressType(mode)
+    except ValueError:
+        pass
+    try:
+        return IngressType[mode.replace('-', '_')]
+    except KeyError:
+        raise NFSInvalidOperation(f"Invalid ingress_mode: {mode}")
 
 
 class Module(orchestrator.OrchestratorClientMixin, MgrModule):
@@ -246,8 +331,10 @@ class Module(orchestrator.OrchestratorClientMixin, MgrModule):
                                 bind_addrs: Optional[str] = None,
                                 monitoring_addrs: Optional[str] = None,
                                 monitoring_port: Optional[int] = None,
+                                ingress_placement: Optional[str] = None,
+                                networks: Optional[List[str]] = None,
                                 clients_per_pool: Optional[int] = None,
-                                inbuf: Optional[str] = None
+                                inbuf: Optional[str] = None,
                                 ) -> None:
         """Create an NFS Cluster"""
         cluster_qos_config = None
@@ -270,31 +357,15 @@ class Module(orchestrator.OrchestratorClientMixin, MgrModule):
             kmip_ca_cert = config.get('kmip_ca_cert')
             kmip_host_list = config.get('kmip_host_list')
 
-        # Parse bind_addrs and monitoring_addrs from CLI format
-        ip_addrs = None
-        if bind_addrs:
-            ip_addrs = {}
-            for pair in bind_addrs.split(','):
-                if ':' in pair:
-                    host, ip = pair.split(':', 1)
-                    ip_addrs[host.strip()] = ip.strip()
-
-        monitoring_ip_addrs = None
-        if monitoring_addrs:
-            monitoring_ip_addrs = {}
-            for pair in monitoring_addrs.split(','):
-                if ':' in pair:
-                    host, ip = pair.split(':', 1)
-                    monitoring_ip_addrs[host.strip()] = ip.strip()
-
         return self.nfs.create_nfs_cluster(cluster_id=cluster_id, placement=placement,
                                            virtual_ip=virtual_ip, ingress=ingress,
                                            ingress_mode=ingress_mode, port=port,
                                            cluster_qos_config=cluster_qos_config,
                                            enable_nfsv3=enable_nfsv3,
                                            enable_nfs_metrics=enable_nfs_metrics,
-                                           ip_addrs=ip_addrs,
-                                           monitoring_ip_addrs=monitoring_ip_addrs,
+                                           ip_addrs=_parse_host_ip_pairs(bind_addrs),
+                                           monitoring_ip_addrs=_parse_host_ip_pairs(
+                                               monitoring_addrs),
                                            monitoring_port=monitoring_port,
                                            ssl=ssl,
                                            ssl_cert=ssl_cert,
@@ -309,6 +380,8 @@ class Module(orchestrator.OrchestratorClientMixin, MgrModule):
                                            enable_virtual_server=enable_virtual_server,
                                            kmip_cert=kmip_cert, kmip_key=kmip_key,
                                            kmip_ca_cert=kmip_ca_cert, kmip_host_list=kmip_host_list,
+                                           ingress_placement=ingress_placement,
+                                           networks=_normalize_networks(networks),
                                            clients_per_pool=clients_per_pool)
 
     @NFSCLICommand('nfs cluster rm', perm='rw')
@@ -400,6 +473,150 @@ class Module(orchestrator.OrchestratorClientMixin, MgrModule):
     def disable_export_qos_ops(self, cluster_id: str, pseudo_path: str) -> None:
         return self.export_mgr.disable_export_qos_ops(cluster_id, pseudo_path)
 
+    def cluster_create(self,
+                       cluster_id: str,
+                       placement: Optional[Union[str, Dict]] = None,
+                       ingress: Optional[bool] = None,
+                       virtual_ip: Optional[str] = None,
+                       ingress_mode: Optional[Union[str, IngressType]] = None,
+                       port: Optional[int] = None,
+                       bind_addrs: Optional[Union[str, List[Dict[str, str]]]] = None,
+                       monitoring_addrs: Optional[Union[str, List[Dict[str, str]]]] = None,
+                       monitoring_port: Optional[int] = None,
+                       enable_rdma: bool = False,
+                       rdma_port: Optional[int] = None,
+                       enable_nfsv3: bool = False,
+                       ingress_placement: Optional[Union[str, Dict]] = None,
+                       networks: Optional[Union[str, List[str]]] = None,
+                       clients_per_pool: Optional[int] = None) -> None:
+        """Python API for creating an NFS cluster (no CLI EmptyResponder wrapper).
+
+        All placement/address/network parameters accept either their native JSON
+        forms (dicts and lists, as sent by the dashboard) or the pre-formatted
+        strings used by the CLI path.  Normalisation is done here so that every
+        caller shares one code path.
+        """
+        return self.nfs.create_nfs_cluster(
+            cluster_id=cluster_id,
+            placement=_normalize_placement(placement),
+            virtual_ip=virtual_ip,
+            ingress=ingress,
+            ingress_mode=_normalize_ingress_mode(ingress_mode),
+            port=port,
+            enable_nfsv3=enable_nfsv3,
+            ip_addrs=_parse_host_ip_pairs(_normalize_bind_addrs(bind_addrs)),
+            monitoring_ip_addrs=_parse_host_ip_pairs(_normalize_bind_addrs(monitoring_addrs)),
+            monitoring_port=monitoring_port,
+            enable_rdma=enable_rdma,
+            rdma_port=rdma_port,
+            ingress_placement=_normalize_placement(ingress_placement),
+            networks=_normalize_networks(networks),
+            clients_per_pool=clients_per_pool,
+        )
+
+    def cluster_update(self,
+                       cluster_id: str,
+                       placement: Optional[Union[str, Dict]] = None,
+                       ingress: Optional[bool] = None,
+                       virtual_ip: Optional[str] = None,
+                       ingress_mode: Optional[Union[str, IngressType]] = None,
+                       port: Optional[int] = None,
+                       bind_addrs: Optional[Union[str, List[Dict[str, str]]]] = None,
+                       monitoring_port: Optional[int] = None,
+                       enable_rdma: Optional[bool] = None,
+                       rdma_port: Optional[int] = None,
+                       enable_nfsv3: Optional[bool] = None,
+                       ingress_placement: Optional[Union[str, Dict]] = None,
+                       networks: Optional[Union[str, List[str]]] = None) -> None:
+        """Python API for updating an existing NFS cluster by re-applying the spec.
+
+        Parameter forms match ``cluster_create``: the dashboard may send JSON
+        dicts/lists, while the CLI path uses pre-formatted strings. Normalisation
+        is shared so callers do not reimplement it.
+        """
+        placement = _normalize_placement(placement)
+        ingress_mode = _normalize_ingress_mode(ingress_mode)
+        ingress_placement = _normalize_placement(ingress_placement)
+        networks = _normalize_networks(networks)
+
+        # None leaves the deployed bind addresses in place. An explicit empty
+        # string or empty list clears them. Non-empty values are normalised the
+        # same way as create.
+        ip_addrs = None
+        if bind_addrs is not None:
+            if bind_addrs == '' or bind_addrs == []:
+                ip_addrs = {}
+            else:
+                ip_addrs = _parse_host_ip_pairs(
+                    _normalize_bind_addrs(bind_addrs)) or {}
+
+        # Re-apply the deployed specs. Settings the editor cannot represent
+        # (TLS, KMIP, metrics, monitoring bindings) are copied from the
+        # current services and only the requested fields change.
+        existing_nfs = get_nfs_spec_for_cluster(self, cluster_id)
+        if existing_nfs is None:
+            raise ClusterNotFound()
+        existing_ingress: Optional[IngressSpec] = None
+        completion = self.describe_service(
+            service_type='ingress',
+            service_name=f'ingress.nfs.{cluster_id}')
+        ingress_services = orchestrator.raise_if_exception(completion)
+        if ingress_services:
+            existing_ingress = cast(IngressSpec, ingress_services[0].spec)
+        # Only tear down HA when the caller explicitly disables ingress.
+        # Omitting ingress/VIP must preserve an existing ingress service on
+        # partial updates. ingress=True without a VIP keeps the deployed VIP;
+        # it is not treated as removal.
+        disabling_ingress = ingress is False
+        effective_vip = None if disabling_ingress else virtual_ip
+        if not disabling_ingress and not effective_vip:
+            if existing_ingress is not None:
+                effective_vip = getattr(existing_ingress, 'virtual_ip', None)
+            else:
+                # keepalive-only stores the VIP on the NFS service spec
+                effective_vip = getattr(existing_nfs, 'virtual_ip', None)
+        if ingress is True and not effective_vip:
+            raise NFSInvalidOperation('ingress currently requires a virtual_ip')
+
+        nfs_spec, ingress_spec = self.nfs.prepare_cluster_update(
+            existing_nfs,
+            None if disabling_ingress else existing_ingress,
+            cluster_id=cluster_id,
+            placement=placement,
+            virtual_ip=effective_vip,
+            ingress_mode=ingress_mode,
+            port=port,
+            enable_nfsv3=enable_nfsv3,
+            ip_addrs=ip_addrs,
+            monitoring_port=monitoring_port,
+            enable_rdma=enable_rdma,
+            rdma_port=rdma_port,
+            ingress_placement=ingress_placement,
+            networks=networks,
+        )
+        if disabling_ingress:
+            self.nfs.remove_ingress_service(cluster_id, existing_ingress)
+            try:
+                return self.nfs.apply_prepared_cluster_update(nfs_spec, None)
+            except Exception:
+                self._restore_ingress_service(cluster_id, existing_ingress)
+                raise
+        return self.nfs.apply_prepared_cluster_update(nfs_spec, ingress_spec)
+
+    def _restore_ingress_service(self, cluster_id: str, existing_ingress: Optional[Any]) -> None:
+        if existing_ingress is None:
+            return
+        try:
+            orchestrator.raise_if_exception(self.apply_ingress(existing_ingress))
+        except Exception:
+            log.exception(
+                "Failed to restore ingress service ingress.nfs.%s after the NFS update failed",
+                cluster_id)
+
+    def cluster_rm(self, cluster_id: str) -> None:
+        """Python API for removing an NFS cluster (no CLI EmptyResponder wrapper)."""
+        return self.nfs.delete_nfs_cluster(cluster_id=cluster_id)
+
     # This method is called by the cephadm module (../cephadm/services/nfs.py)
     # when an NFS service spec enables or raises clients_per_pool, just before
     # the daemons are reconfigured for it. Do not change the interface without
@@ -414,6 +631,99 @@ class Module(orchestrator.OrchestratorClientMixin, MgrModule):
 
     def fetch_nfs_cluster_obj(self) -> NFSCluster:
         return self.nfs
+
+    # Public remotes used by dashboard (mgr.remote). Keep thin: wrap existing
+    # cluster/export managers; do not duplicate QoS business logic here.
+    def get_cluster_qos(self, cluster_id: str,
+                        ret_bw_in_bytes: bool = False) -> Dict[str, Any]:
+        return self.nfs.get_cluster_qos(cluster_id, ret_bw_in_bytes)
+
+    def get_export_qos(self, cluster_id: str, pseudo_path: str,
+                       ret_bw_in_bytes: bool = False) -> Dict[str, Any]:
+        return self.export_mgr.get_export_qos(cluster_id, pseudo_path,
+                                              ret_bw_in_bytes)
+
+    def disable_export_qos_bw(self, cluster_id: str, pseudo_path: str) -> None:
+        return self.export_mgr.disable_export_qos_bw(cluster_id, pseudo_path)
+
+    def disable_export_qos_ops(self, cluster_id: str, pseudo_path: str) -> None:
+        return self.export_mgr.disable_export_qos_ops(cluster_id, pseudo_path)
+
+    def enable_export_qos_bw(self, cluster_id: str,
+                             pseudo_path: str,
+                             combined_bw_ctrl: bool,
+                             **kwargs: Any
+                             ) -> None:
+        try:
+            bw_obj = QOSBandwidthControl(enable_bw_ctrl=True,
+                                         combined_bw_ctrl=combined_bw_ctrl,
+                                         export_writebw=kwargs.get('max_export_write_bw', '0'),
+                                         export_readbw=kwargs.get('max_export_read_bw', '0'),
+                                         client_writebw=kwargs.get('max_client_write_bw', '0'),
+                                         client_readbw=kwargs.get('max_client_read_bw', '0'),
+                                         export_rw_bw=kwargs.get('max_export_combined_bw', '0'),
+                                         client_rw_bw=kwargs.get('max_client_combined_bw', '0'))
+        except Exception as e:
+            raise object_format.ErrorResponse.wrap(e)
+        return self.export_mgr.enable_export_qos_bw(cluster_id=cluster_id,
+                                                    pseudo_path=pseudo_path,
+                                                    bw_obj=bw_obj)
+
+    def apply_cluster_qos(self,
+                          cluster_id: str,
+                          qos_type: str = '',
+                          enable_bw: bool = False,
+                          enable_ops: bool = False,
+                          disable_bw: bool = False,
+                          disable_ops: bool = False,
+                          combined_bw_ctrl: bool = False,
+                          **kwargs: Any) -> None:
+        """Apply bandwidth and IOPS QoS together with a single restart."""
+        bw_obj = None
+        ops_obj = None
+        try:
+            qos = QOSType[UserQoSType(qos_type).value] if qos_type else None
+            if enable_bw and not disable_bw:
+                bw_obj = QOSBandwidthControl(
+                    enable_bw_ctrl=True,
+                    combined_bw_ctrl=combined_bw_ctrl,
+                    export_writebw=kwargs.get('max_export_write_bw', '0'),
+                    export_readbw=kwargs.get('max_export_read_bw', '0'),
+                    client_writebw=kwargs.get('max_client_write_bw', '0'),
+                    client_readbw=kwargs.get('max_client_read_bw', '0'),
+                    export_rw_bw=kwargs.get('max_export_combined_bw', '0'),
+                    client_rw_bw=kwargs.get('max_client_combined_bw', '0'),
+                )
+            if enable_ops and not disable_ops:
+                ops_obj = QOSOpsControl(
+                    enable_iops_ctrl=True,
+                    max_export_iops=kwargs.get('max_export_iops', 0),
+                    max_client_iops=kwargs.get('max_client_iops', 0),
+                )
+        except Exception as e:
+            raise object_format.ErrorResponse.wrap(e)
+        return self.nfs.apply_cluster_qos(
+            cluster_id=cluster_id,
+            qos_type=qos,
+            bw_obj=bw_obj,
+            ops_obj=ops_obj,
+            disable_bw=disable_bw,
+            disable_ops=disable_ops,
+        )
+
+    def enable_export_qos_ops(self, cluster_id: str,
+                              pseudo_path: str,
+                              **kwargs: Any
+                              ) -> None:
+        try:
+            ops_obj = QOSOpsControl(enable_iops_ctrl=True,
+                                    max_export_iops=kwargs.get('max_export_iops', 0),
+                                    max_client_iops=kwargs.get('max_client_iops', 0))
+        except Exception as e:
+            raise object_format.ErrorResponse.wrap(e)
+        return self.export_mgr.enable_export_qos_ops(cluster_id=cluster_id,
+                                                     pseudo_path=pseudo_path,
+                                                     ops_obj=ops_obj)
 
     @CLICommand('nfs export qos enable bandwidth_control', perm='rw')
     @object_format.EmptyResponder()

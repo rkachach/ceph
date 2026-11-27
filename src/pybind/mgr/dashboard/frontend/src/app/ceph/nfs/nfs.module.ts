@@ -13,10 +13,13 @@ import { NfsListComponent } from './nfs-list/nfs-list.component';
 import {
   ButtonModule,
   CheckboxModule,
+  ComboBoxModule,
   GridModule,
   IconModule,
   IconService,
   InputModule,
+  LinkModule,
+  NumberModule,
   RadioModule,
   SelectModule,
   TabsModule,
@@ -25,8 +28,11 @@ import {
 
 import Close from '@carbon/icons/es/close/32';
 import { NfsClusterComponent } from './nfs-cluster/nfs-cluster.component';
-import { NfsClusterDetailsComponent } from './nfs-cluster-details/nfs-cluster-details.component';
+import { ClusterModule } from '../cluster/cluster.module';
 import { NfsClusterFormComponent } from './nfs-cluster-form/nfs-cluster-form.component';
+import { PlacementPipe } from '../cluster/services/placement.pipe';
+import { NfsClusterResourcePageComponent } from './nfs-cluster-resource-page/nfs-cluster-resource-page.component';
+import { NfsClusterResourceSidebarComponent } from './nfs-cluster-resource-sidebar/nfs-cluster-resource-sidebar.component';
 import { NfsRateLimitComponent } from './nfs-rate-limit/nfs-rate-limit.component';
 
 @NgModule({
@@ -40,13 +46,18 @@ import { NfsRateLimitComponent } from './nfs-rate-limit/nfs-rate-limit.component
     NgbTooltipModule,
     GridModule,
     TagModule,
+    ComboBoxModule,
     SelectModule,
     InputModule,
+    NumberModule,
     RadioModule,
     CheckboxModule,
     ButtonModule,
     IconModule,
-    TabsModule
+    LinkModule,
+    TabsModule,
+    ClusterModule,
+    NfsRateLimitComponent
   ],
   exports: [
     NfsListComponent,
@@ -54,8 +65,9 @@ import { NfsRateLimitComponent } from './nfs-rate-limit/nfs-rate-limit.component
     NfsDetailsComponent,
     NfsClusterComponent,
     NfsFormClientComponent,
-    NfsClusterDetailsComponent,
     NfsClusterFormComponent,
+    NfsClusterResourcePageComponent,
+    NfsClusterResourceSidebarComponent,
     NfsRateLimitComponent
   ],
   declarations: [
@@ -64,10 +76,11 @@ import { NfsRateLimitComponent } from './nfs-rate-limit/nfs-rate-limit.component
     NfsFormComponent,
     NfsFormClientComponent,
     NfsClusterComponent,
-    NfsClusterDetailsComponent,
     NfsClusterFormComponent,
-    NfsRateLimitComponent
-  ]
+    NfsClusterResourcePageComponent,
+    NfsClusterResourceSidebarComponent
+  ],
+  providers: [PlacementPipe]
 })
 export class NfsModule {
   constructor(private iconService: IconService) {
