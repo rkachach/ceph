@@ -210,6 +210,7 @@ describe('NvmeofGroupFormComponent', () => {
       expect(cephServiceService.create).toHaveBeenCalledWith(
         jasmine.objectContaining({
           group: 'encrypted-group',
+          enable_encryption: true,
           encryption_key: 'encryption-key-123'
         })
       );
@@ -302,6 +303,7 @@ describe('NvmeofGroupFormComponent', () => {
           service_id: 'existing-group',
           group: 'existing-group',
           placement: { hosts: ['host1', 'host2'] },
+          enable_encryption: true,
           encryption_key: 'updated-key'
         })
       );
@@ -376,7 +378,7 @@ describe('NvmeofGroupFormComponent', () => {
     });
 
     it('should prepopulate encryption checkbox and key when encryption_key is present', () => {
-      // enableEncryption is driven by !!encryptionKey — not spec.ssl (cephadm internal)
+      // enableEncryption follows enable_encryption or a stored key — not spec.ssl
       expect(form.controls.enableEncryption.value).toBe(true);
       expect(form.controls.encryptionKey.value).toBe('existing-encryption-key');
     });
@@ -533,6 +535,43 @@ describe('NvmeofGroupFormComponent', () => {
       expect(component.groupForm.controls.enableMtls.value).toBe(false);
     });
 
+    it('should keep encryption on when the group listing omits a key the service spec still has', () => {
+      const specWithoutKey = { ...mockService.spec };
+      delete specWithoutKey.encryption_key;
+      const groupWithoutKey = {
+        ...mockService,
+        spec: specWithoutKey
+      };
+      (nvmeofService.listGatewayGroups as jasmine.Spy).and.returnValue(of([[groupWithoutKey]]));
+      (cephServiceService.list as jasmine.Spy).and.returnValue(
+        new PaginateObservable<any>(of([mockService]))
+      );
+
+      component.createForm();
+      component.loadGatewayGroupData('Test1');
+
+      expect(component.groupForm.controls.enableEncryption.value).toBe(true);
+      expect(component.groupForm.controls.encryptionKey.value).toBe('existing-encryption-key');
+    });
+
+    it('should prepopulate encryption when enable_encryption is true and the key is omitted', () => {
+      const specWithoutKey = { ...mockService.spec, enable_encryption: true };
+      delete specWithoutKey.encryption_key;
+      const encryptedWithoutKey = {
+        ...mockService,
+        spec: specWithoutKey
+      };
+      (nvmeofService.listGatewayGroups as jasmine.Spy).and.returnValue(of([[encryptedWithoutKey]]));
+      (cephServiceService.list as jasmine.Spy).and.returnValue(
+        new PaginateObservable<any>(of([encryptedWithoutKey]))
+      );
+
+      component.createForm();
+      component.loadGatewayGroupData('Test1');
+
+      expect(component.groupForm.controls.enableEncryption.value).toBe(true);
+    });
+
     it('should NOT pre-check checkboxes for a plain group (no encryption, no mTLS)', () => {
       // A plain gateway group created without any security options must open
       // with both checkboxes unchecked, even if cephadm returned ssl:true internally.
@@ -591,6 +630,7 @@ describe('NvmeofGroupFormComponent', () => {
           group: 'Test1',
           pool: 'rbd',
           placement: { hosts: ['ceph-node-01'] },
+          enable_encryption: true,
           encryption_key: 'existing-encryption-key',
           ssl: true,
           enable_auth: true,
@@ -598,6 +638,29 @@ describe('NvmeofGroupFormComponent', () => {
         })
       );
       expect(router.navigateByUrl).toHaveBeenCalledWith('/block/nvmeof/gateways');
+    });
+
+    it('should keep a nvmeof-prefixed service_id so the edit updates the same service', () => {
+      spyOn(cephServiceService, 'update').and.returnValue(of({}));
+      spyOn(router, 'navigateByUrl');
+      component.existingServiceData = {
+        ...component.existingServiceData,
+        service_id: 'nvmeof.Test1',
+        service_name: 'nvmeof.nvmeof.Test1'
+      } as any;
+
+      component.gatewayNodeComponent = {
+        getSelectedHosts: (): any[] => [{ hostname: 'ceph-node-01' }],
+        getSelectedHostnames: (): string[] => ['ceph-node-01']
+      } as any;
+
+      component.onSubmit();
+
+      expect(cephServiceService.update).toHaveBeenCalledWith(
+        jasmine.objectContaining({
+          service_id: 'nvmeof.Test1'
+        })
+      );
     });
 
     it('should preserve existing pool in edit update payload', () => {
@@ -634,10 +697,32 @@ describe('NvmeofGroupFormComponent', () => {
 
       expect(cephServiceService.update).toHaveBeenCalledWith(
         jasmine.objectContaining({
+          enable_encryption: false,
           encryption_key: null
         })
       );
       expect(router.navigateByUrl).toHaveBeenCalledWith('/block/nvmeof/gateways');
+    });
+
+    it('should send enable_auth false when mTLS is unchecked on edit', () => {
+      spyOn(cephServiceService, 'update').and.returnValue(of({}));
+      spyOn(router, 'navigateByUrl');
+
+      component.gatewayNodeComponent = {
+        getSelectedHosts: (): any[] => [{ hostname: 'ceph-node-01' }],
+        getSelectedHostnames: (): string[] => ['ceph-node-01']
+      } as any;
+
+      form.controls.enableMtls.setValue(false);
+
+      component.onSubmit();
+
+      expect(cephServiceService.update).toHaveBeenCalledWith(
+        jasmine.objectContaining({
+          enable_auth: false,
+          ssl: false
+        })
+      );
     });
   });
 });
