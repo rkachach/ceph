@@ -7,6 +7,7 @@ from functools import wraps
 from typing import (
     Any,
     Callable,
+    Dict,
     List,
     NamedTuple,
     NewType,
@@ -163,6 +164,15 @@ class Action(str, Enum):
         if not action:
             return cls.NO_ACTION
         return cls(action)
+
+
+# Daemon actions that are carried out as systemd unit actions through
+# `cephadm unit`, mapped to the ordered list of systemctl verbs to run
+UNIT_ACTIONS: Dict[str, List[str]] = {
+    Action.START.value: ['reset-failed', 'start'],
+    Action.STOP.value: ['stop'],
+    Action.RESTART.value: ['reset-failed', 'restart'],
+}
 
 
 @dataclass(frozen=True)

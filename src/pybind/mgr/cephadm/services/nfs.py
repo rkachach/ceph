@@ -931,6 +931,27 @@ class NFSService(CephService):
         self.remove_rgw_keyring(daemon)
         self.remove_keyring(daemon)
 
+    def should_parallelize_action(
+        self,
+        dd: DaemonDescription,
+        spec: Optional[ServiceSpec],
+        curr_deps: List[str],
+        last_deps: List[str],
+        action: str = '',
+    ) -> bool:
+        # start/stop do not affect in-memory TSM data, so they are always
+        # parallel irrespective of the TSM status
+        if action in ('start', 'stop'):
+            return True
+        # redeploy/reconfig/restart: only a daemon whose TSM is already enabled
+        # (in both the current and the last applied config) holds in-memory TSM
+        # data that serial execution protects. Everything else (TSM disabled, or
+        # TSM being enabled so all daemons must restart around the same time) is
+        # parallel to avoid multiple grace periods.
+        curr_tsm = any(d.startswith('enable_tsm: True') for d in curr_deps)
+        last_tsm = any(d.startswith('enable_tsm: True') for d in last_deps)
+        return not (curr_tsm and last_tsm)
+
     def ok_to_stop(self,
                    daemon_ids: List[str],
                    force: bool = False,

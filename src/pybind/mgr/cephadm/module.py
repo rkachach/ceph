@@ -3460,13 +3460,8 @@ Then run the following:
                         return res[daemon_spec.name()]
                 raise OrchestratorError(f'Expected results for {daemon_spec.name()} but got {successes} and {failures}')
 
-        actions = {
-            'start': ['reset-failed', 'start'],
-            'stop': ['stop'],
-            'restart': ['reset-failed', 'restart'],
-        }
         name = daemon_spec.name()
-        for a in actions[action]:
+        for a in utils.UNIT_ACTIONS[action]:
             try:
                 with self.async_timeout_handler(daemon_spec.host, f'cephadm unit --name {name}'):
                     out, err, code = self.wait_async(CephadmServe(self)._run_cephadm(

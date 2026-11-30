@@ -1,3 +1,4 @@
+import asyncio
 import datetime
 from asyncio import gather
 import ipaddress
@@ -60,6 +61,18 @@ REQUIRES_POST_ACTIONS = ['grafana', 'iscsi', 'prometheus', 'alertmanager', 'rgw'
 DISABLED_SERVICES = ['nfs', 'keepalived']
 # Daemons that should not auto-start on CREATE (new deployment), only on REDEPLOY
 NO_AUTOSTART_ON_CREATE = ['nfs']
+# Max number of daemons handled by a single cephadm call on one host when
+# daemon actions are performed in parallel; larger lists are split into batches.
+# A service listed in KEEP_SERVICE_TOGETHER_DAEMON_TYPES is never split, so
+# such a batch can exceed this limit.
+MAX_DAEMONS_PER_HOST_ACTION_BATCH = 10
+# Daemon types whose service must be acted on in one batch, never split across
+# batches (splitting NFS daemons of a cluster extends the NFS grace period)
+KEEP_SERVICE_TOGETHER_DAEMON_TYPES = ['nfs']
+# (reconfig, skip_restart_for_reconfig, send_signal_to_daemon)
+DeployGroupKey = Tuple[bool, bool, Optional[str]]
+# (daemon description, deploy spec, service spec, extra kwargs for _daemon_action)
+UnitActionEntry = Tuple[orchestrator.DaemonDescription, CephadmDaemonDeploySpec, Optional[ServiceSpec], Dict[str, Any]]
 
 
 CEPHADM_EXE = ssh.RemoteExecutable('/usr/bin/cephadm')
@@ -1663,10 +1676,60 @@ class CephadmServe:
             ))
             self.mgr.cache.clear_all_osd_for_rebuild_on_host(host)
 
+    def _batches(self, daemon_specs: List[CephadmDaemonDeploySpec]) -> List[List[CephadmDaemonDeploySpec]]:
+        """Split the daemons of one host into batches of about
+        MAX_DAEMONS_PER_HOST_ACTION_BATCH. Batches are meant to run one after
+        another.
+
+        The daemons of one service are never split across batches for daemon
+        types in KEEP_SERVICE_TOGETHER_DAEMON_TYPES (NFS: acting on the daemons
+        of a cluster at different times extends the grace period). Such a
+        service larger than the limit is kept whole in its own batch. All other
+        daemons are split purely by count.
+        """
+        groups: Dict[Any, List[CephadmDaemonDeploySpec]] = {}
+        for idx, ds in enumerate(daemon_specs):
+            key: Any = ds.service_name if ds.daemon_type in KEEP_SERVICE_TOGETHER_DAEMON_TYPES else idx
+            groups.setdefault(key, []).append(ds)
+        batches: List[List[CephadmDaemonDeploySpec]] = []
+        current: List[CephadmDaemonDeploySpec] = []
+        for group in groups.values():
+            if current and len(current) + len(group) > MAX_DAEMONS_PER_HOST_ACTION_BATCH:
+                batches.append(current)
+                current = []
+            current.extend(group)
+        if current:
+            batches.append(current)
+        return batches
+
+    def _should_parallelize_daemon_action(
+        self,
+        dd: orchestrator.DaemonDescription,
+        spec: Optional[ServiceSpec],
+        curr_deps: List[str],
+        last_deps: List[str],
+        action: str = '',
+    ) -> bool:
+        assert dd.daemon_type
+        try:
+            svc_type = spec.service_type if spec else daemon_type_to_service(dd.daemon_type)
+            svc_obj = service_registry.get_service(svc_type)
+            return svc_obj.should_parallelize_action(dd, spec, curr_deps, last_deps, action)
+        except Exception as e:
+            self.log.debug(
+                f'Cannot decide whether to parallelize {action} of {dd.name()}, '
+                f'falling back to serial execution: {e}')
+            return False
+
     def _check_daemons(self) -> None:
         self.log.debug('_check_daemons')
         daemons = self.mgr.cache.get_daemons()
         daemons_post: Dict[str, List[orchestrator.DaemonDescription]] = defaultdict(list)
+        # host -> deploy group -> daemon specs
+        parallel_deploy_by_host: Dict[str, Dict[DeployGroupKey, List[CephadmDaemonDeploySpec]]] = defaultdict(lambda: defaultdict(list))
+        # host -> action -> daemons
+        parallel_unit_actions_by_host: Dict[str, Dict[str, List[UnitActionEntry]]] = defaultdict(lambda: defaultdict(list))
+        serial_actions: List[Tuple[orchestrator.DaemonDescription, CephadmDaemonDeploySpec, str, Optional[ServiceSpec], Dict[str, Any]]] = []
         for dd in daemons:
             spec = self.mgr.spec_store.active_specs.get(dd.service_name(), None)
             assert dd.hostname is not None
@@ -1756,7 +1819,6 @@ class CephadmServe:
                         deps,
                         last_deps,
                     )
-                    # str(Enum) is "Action.REDEPLOY" on this Python, not the value
                     action = str(_step.action.value)
                 skip_restart_for_reconfig = _step.skip_restart_for_reconfig
                 send_signal_to_daemon = _step.send_signal_to_daemon
@@ -1776,50 +1838,201 @@ class CephadmServe:
             if action:
                 if scheduled_action == 'redeploy' and action == 'reconfig':
                     action = 'redeploy'
-                # For OSD redeploy/reconfig that was NOT explicitly scheduled by
-                # the user (i.e. scheduled_action was None), check ok-to-stop
-                # before proceeding.  A redeploy/reconfig stops the OSD; running
-                # it when the cluster cannot afford to lose that OSD risks data
-                # unavailability.  If the OSD is not safe to stop right now,
-                # defer the action to the next serve-loop iteration.
-                if (
-                    dd.daemon_type == 'osd'
-                    and action in ('redeploy', 'reconfig')
-                    and not self.mgr.cache.get_scheduled_daemon_action(dd.hostname, dd.name())
-                ):
-                    svc_type = daemon_type_to_service(dd.daemon_type)
-                    svc_obj = service_registry.get_service(svc_type)
-                    r = svc_obj.ok_to_stop([dd.daemon_id])
-                    if r.retval:
-                        self.log.info(
-                            'Skipping %s of %s (not ok-to-stop: %s); '
-                            'will retry next serve loop',
-                            action, dd.name(), r.stderr,
-                        )
-                        continue
                 try:
                     daemon_spec = CephadmDaemonDeploySpec.from_daemon_description(dd)
-                    reconfig_extras: dict[str, Any] = {}
-                    if skip_restart_for_reconfig:
-                        reconfig_extras['skip_restart_for_reconfig'] = True
-                    if send_signal_to_daemon:
-                        reconfig_extras['send_signal_to_daemon'] = send_signal_to_daemon
-                    self.mgr._daemon_action(daemon_spec, action=action, spec=spec, **reconfig_extras)
-
-                    if self.mgr.cache.rm_scheduled_daemon_action(dd.hostname, dd.name()):
-                        self.mgr.cache.save_host(dd.hostname)
-                except OrchestratorError as e:
-                    self.log.exception(e)
-                    self.mgr.events.from_orch_error(e)
-                    if dd.daemon_type in daemons_post:
-                        del daemons_post[dd.daemon_type]
-                    # continue...
                 except Exception as e:
                     self.log.exception(e)
                     self.mgr.events.for_daemon_from_exception(dd.name(), e)
-                    if dd.daemon_type in daemons_post:
-                        del daemons_post[dd.daemon_type]
-                    # continue...
+                    daemons_post.pop(dd.daemon_type, None)
+                    continue
+                reconfig_extras: Dict[str, Any] = {}
+                if skip_restart_for_reconfig:
+                    reconfig_extras['skip_restart_for_reconfig'] = True
+                if send_signal_to_daemon:
+                    reconfig_extras['send_signal_to_daemon'] = send_signal_to_daemon
+
+                # Without a known last config the deps comparison is meaningless
+                # (last_deps is empty), so stay on the safe serial path.
+                if (
+                    last_config
+                    and action in ('redeploy', 'reconfig', *utils.UNIT_ACTIONS)
+                    and self._should_parallelize_daemon_action(dd, spec, deps, last_deps, action)
+                ):
+                    if action in ('redeploy', 'reconfig'):
+                        svc_type = spec.service_type if spec else daemon_type_to_service(daemon_spec.daemon_type)
+                        try:
+                            daemon_spec = service_registry.get_service(svc_type).prepare_create(daemon_spec)
+                            key = (action == 'reconfig', skip_restart_for_reconfig, send_signal_to_daemon)
+                            parallel_deploy_by_host[dd.hostname][key].append(daemon_spec)
+                        except Exception as e:
+                            self.log.exception(f"Failed preparing {dd.name()} for {action}: {e}")
+                            self.mgr.events.for_daemon_from_exception(dd.name(), e)
+                            daemons_post.pop(dd.daemon_type, None)
+                    else:
+                        # restart, start, stop
+                        parallel_unit_actions_by_host[dd.hostname][action].append((dd, daemon_spec, spec, reconfig_extras))
+                else:
+                    serial_actions.append((dd, daemon_spec, action, spec, reconfig_extras))
+
+        # every step (one cephadm call on one host) gets the time budget a single
+        # serial action has, so a hung host only fails its own step
+        step_timeout = max(self.mgr.default_cephadm_command_timeout, 60)
+
+        async def _deploy_batch(
+            host: str,
+            batch: List[CephadmDaemonDeploySpec],
+            reconfig: bool,
+            skip_restart: bool,
+            signal: Optional[str],
+        ) -> None:
+            what = 'reconfiguring' if reconfig else 'redeploying'
+            try:
+                with self.mgr.async_timeout_handler(host, f'cephadm deploy ({what} {[d.name() for d in batch]})'):
+                    successes, failures = await asyncio.wait_for(
+                        self._create_daemon(
+                            batch,
+                            reconfig=reconfig,
+                            skip_restart_for_reconfig=skip_restart,
+                            send_signal_to_daemon=signal,
+                        ),
+                        step_timeout,
+                    )
+            except Exception as e:
+                # like the serial path, keep the scheduled action so it is retried
+                self.log.exception(f"Failed while {what} batch {[d.name() for d in batch]} on {host}: {e}")
+                for ds in batch:
+                    self.mgr.events.for_daemon_from_exception(ds.name(), e)
+                    daemons_post.pop(ds.daemon_type, None)
+                return
+            for ds in batch:
+                if ds.name() in failures:
+                    self.log.error(f"Failed {what} {ds.name()} on {host}: {failures[ds.name()]}")
+                    self.mgr.events.for_daemon(ds.name(), 'ERROR', failures[ds.name()])
+                    daemons_post.pop(ds.daemon_type, None)
+                # like the serial path, the scheduled action is dropped
+                # even on a per-daemon failure; a pending deps change
+                # re-triggers the action on a later serve loop
+                if ds.name() in successes or ds.name() in failures:
+                    self.mgr.cache.rm_scheduled_daemon_action(host, ds.name())
+
+        async def _unit_action_batch(host: str, names: List[str], action: str) -> None:
+            if not names:
+                return
+            for a in utils.UNIT_ACTIONS[action]:
+                try:
+                    with self.mgr.async_timeout_handler(host, f'cephadm unit ({a}) on {names}'):
+                        args = [a, '--names'] + names
+                        await asyncio.wait_for(
+                            self._run_cephadm(host, names[0], 'unit', args),
+                            step_timeout,
+                        )
+                except Exception as exp:
+                    if a == 'reset-failed' and 'not loaded' in str(exp):
+                        pass
+                    else:
+                        self.log.exception(f'`{host}: cephadm unit {names} {a}` failed: {exp}')
+            self.mgr.cache.invalidate_host_daemons(host)
+            for name in names:
+                msg = f"{action} {name} from host '{host}'"
+                self.mgr.events.for_daemon(name, 'INFO', msg)
+                self.mgr.cache.rm_scheduled_daemon_action(host, name)
+
+        async def _execute_parallel_host(
+            host: str,
+            deploy_groups: Dict[DeployGroupKey, List[CephadmDaemonDeploySpec]],
+            unit_actions: Dict[str, List[UnitActionEntry]],
+        ) -> None:
+            # Hosts run concurrently, but the steps of one host run one after
+            # another: redeploys first, then reconfigs, then unit actions.
+            for (reconfig, skip_restart, signal), group in sorted(deploy_groups.items(), key=lambda kv: kv[0][0]):
+                for batch in self._batches(group):
+                    await _deploy_batch(host, batch, reconfig, skip_restart, signal)
+            for act, daemons_list in unit_actions.items():
+                for batch in self._batches([ds for _, ds, _, _ in daemons_list]):
+                    await _unit_action_batch(host, [ds.name() for ds in batch], act)
+            self.mgr.cache.save_host(host)
+
+        def _execute_single_action(
+            dd: orchestrator.DaemonDescription,
+            daemon_spec: CephadmDaemonDeploySpec,
+            action: str,
+            spec: Optional[ServiceSpec],
+            reconfig_extras: Dict[str, Any],
+        ) -> None:
+            assert dd.hostname is not None
+            assert dd.daemon_id is not None
+            # For OSD redeploy/reconfig that was NOT explicitly scheduled by
+            # the user (i.e. scheduled_action was None), check ok-to-stop
+            # before proceeding.  A redeploy/reconfig stops the OSD; running
+            # it when the cluster cannot afford to lose that OSD risks data
+            # unavailability.  If the OSD is not safe to stop right now,
+            # defer the action to the next serve-loop iteration.
+            if (
+                dd.daemon_type == 'osd'
+                and action in ('redeploy', 'reconfig')
+                and not self.mgr.cache.get_scheduled_daemon_action(dd.hostname, dd.name())
+            ):
+                svc_type = daemon_type_to_service(dd.daemon_type)
+                svc_obj = service_registry.get_service(svc_type)
+                r = svc_obj.ok_to_stop([dd.daemon_id])
+                if r.retval:
+                    self.log.info(
+                        'Skipping %s of %s (not ok-to-stop: %s); '
+                        'will retry next serve loop',
+                        action, dd.name(), r.stderr,
+                    )
+                    return
+            try:
+                self.mgr._daemon_action(daemon_spec, action=action, spec=spec, **reconfig_extras)
+
+                if self.mgr.cache.rm_scheduled_daemon_action(dd.hostname, dd.name()):
+                    self.mgr.cache.save_host(dd.hostname)
+            except OrchestratorError as e:
+                self.log.exception(e)
+                self.mgr.events.from_orch_error(e)
+                if dd.daemon_type in daemons_post:
+                    del daemons_post[dd.daemon_type]
+            except Exception as e:
+                self.log.exception(e)
+                self.mgr.events.for_daemon_from_exception(dd.name(), e)
+                if dd.daemon_type in daemons_post:
+                    del daemons_post[dd.daemon_type]
+
+        parallel_hosts = sorted(set(parallel_deploy_by_host.keys()) | set(parallel_unit_actions_by_host.keys()))
+        if parallel_hosts:
+            # Hosts run concurrently, the batches of one host run one after another.
+            # Each step has its own timeout (step_timeout); the overall timeout is
+            # only a safety net, scaled by the number of steps of the busiest host.
+            steps = max(
+                sum(len(self._batches(g)) for g in parallel_deploy_by_host.get(h, {}).values())
+                + sum(len(self._batches([ds for _, ds, _, _ in lst]))
+                      for lst in parallel_unit_actions_by_host.get(h, {}).values())
+                for h in parallel_hosts
+            )
+            timeout = step_timeout * (max(steps, 1) + 1)
+
+            async def _execute_parallel_hosts() -> None:
+                # a failing host must not cancel the work on the other hosts
+                results = await asyncio.gather(*[
+                    _execute_parallel_host(
+                        host,
+                        parallel_deploy_by_host.get(host, {}),
+                        parallel_unit_actions_by_host.get(host, {}),
+                    )
+                    for host in parallel_hosts
+                ], return_exceptions=True)
+                for host, res in zip(parallel_hosts, results):
+                    if isinstance(res, BaseException):
+                        self.log.error(f'Failed executing parallel daemon actions on {host}: {res}')
+
+            try:
+                self.mgr.wait_async(_execute_parallel_hosts(), timeout=timeout)
+            except Exception as e:
+                self.log.exception(f'Failed executing parallel daemon actions: {e}')
+
+        # serial actions keep their own timeout per action
+        for dd, ds, act, sp, extras in serial_actions:
+            _execute_single_action(dd, ds, act, sp, extras)
 
         # do daemon post actions
         for daemon_type, daemon_descs in daemons_post.items():
@@ -2162,6 +2375,7 @@ class CephadmServe:
             return {}, {}
         successes: Dict[str, str] = {}
         failures: Dict[str, str] = {}
+        nfs_daemons_to_start: Dict[str, List[str]] = defaultdict(list)
         for daemon_name, rc in results.items():
             daemon_spec = [d for d in daemon_specs if d.name() == daemon_name][0]
             with set_exception_subject('service', orchestrator.DaemonDescription(
@@ -2212,20 +2426,13 @@ class CephadmServe:
                             self.mgr.cache.add_daemon(daemon_spec.host, sd)
 
                             # NFS daemons are initially created in a stopped state. For new deployments
-                            # (not redeploys), start the daemon immediately if no active daemon with the
-                            # same rank already exists.
+                            # (not redeploys), start the daemon right after deployment if no active
+                            # daemon with the same rank already exists. The starts are collected here
+                            # and executed in parallel once all daemons have been processed.
                             if not reconfig and not is_redeploy and daemon_spec.daemon_type == 'nfs':
                                 nfs_spec = self.mgr.spec_store.active_specs.get(daemon_spec.service_name)
                                 if nfs_spec and self._disabled_daemon_should_start(sd, nfs_spec):
-                                    self.log.info('Starting daemon %s immediately after deployment', sd.name())
-                                    try:
-                                        await self._start_daemon_unit(
-                                            daemon_spec.host,
-                                            daemon_spec.name(),
-                                            'after deployment'
-                                        )
-                                    except Exception:
-                                        pass
+                                    nfs_daemons_to_start[daemon_spec.host].append(daemon_spec.name())
                         self.mgr.cache.invalidate_host_daemons(daemon_spec.host)
 
                     if daemon_spec.daemon_type != 'agent':
@@ -2266,6 +2473,19 @@ class CephadmServe:
                         dd = daemon_spec.to_daemon_description(DaemonDescriptionStatus.error, 'failed')
                         service_registry.get_service(servict_type).post_remove(dd, is_failed_deploy=True)
                     failures[daemon_spec.name()] = str(e)
+
+        if nfs_daemons_to_start:
+            for host, names in nfs_daemons_to_start.items():
+                self.log.info('Starting daemon(s) %s on %s immediately after deployment', names, host)
+            # one batched `cephadm unit start --names ...` per host, hosts in parallel.
+            # failures are logged and recorded as events by _start_daemon_units
+            await gather(
+                *[
+                    self._start_daemon_units(host, names, 'after deployment')
+                    for host, names in nfs_daemons_to_start.items()
+                ],
+                return_exceptions=True
+            )
         return successes, failures
 
     def _setup_extra_deployment_args(
@@ -2318,38 +2538,46 @@ class CephadmServe:
             ic_params.append(ic.to_json(flatten_args=True))
         return ic_meta
 
-    async def _start_daemon_unit(
+    async def _start_daemon_units(
         self,
         hostname: str,
-        daemon_name: str,
+        daemon_names: List[str],
         reason: str = ''
     ) -> None:
-        """Start a daemon's systemd unit.
+        """Start the systemd units of the given daemons on a host with a single
+        batched cephadm call per action.
         """
         try:
             for action in ['reset-failed', 'start']:
                 try:
                     await self._run_cephadm(
-                        hostname, daemon_name, 'unit',
-                        ['--name', daemon_name, action])
+                        hostname, daemon_names[0], 'unit',
+                        [action, '--names'] + daemon_names)
                 except Exception as exp:
                     if action == 'reset-failed' and 'not loaded' in str(exp):
                         pass  # Ignore reset-failed if unit not loaded
                     else:
                         raise
+            # mark the started daemons as starting in the cache until the next refresh
+            for dd in self.mgr.cache.get_daemons_by_host(hostname):
+                if dd.name() in daemon_names:
+                    dd.status = DaemonDescriptionStatus.starting
+                    dd.status_desc = 'starting'
             self.mgr.cache.invalidate_host_daemons(hostname)
-            msg = f"Started {daemon_name} on host '{hostname}'"
-            if reason:
-                msg += f" {reason}"
-            self.mgr.events.for_daemon(daemon_name, OrchestratorEvent.INFO, msg)
-            self.log.info(msg)
+            for daemon_name in daemon_names:
+                msg = f"Started {daemon_name} on host '{hostname}'"
+                if reason:
+                    msg += f" {reason}"
+                self.mgr.events.for_daemon(daemon_name, OrchestratorEvent.INFO, msg)
+                self.log.info(msg)
         except Exception as e:
-            error_msg = f'Failed to start {daemon_name}'
+            error_msg = f'Failed to start {daemon_names}'
             if reason:
                 error_msg += f' {reason}'
             error_msg += f': {e}'
             self.log.exception(error_msg)
-            self.mgr.events.for_daemon(daemon_name, OrchestratorEvent.ERROR, error_msg)
+            for daemon_name in daemon_names:
+                self.mgr.events.for_daemon(daemon_name, OrchestratorEvent.ERROR, error_msg)
             raise
 
     async def _start_nfs_replacement_after_removal(
@@ -2398,9 +2626,9 @@ class CephadmServe:
             replacement.name(), removed_daemon.name()
         )
         assert replacement.hostname
-        await self._start_daemon_unit(
+        await self._start_daemon_units(
             replacement.hostname,
-            replacement.name(),
+            [replacement.name()],
             'after same-rank removal'
         )
 
