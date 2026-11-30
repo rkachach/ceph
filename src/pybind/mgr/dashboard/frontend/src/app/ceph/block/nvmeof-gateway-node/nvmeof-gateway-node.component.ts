@@ -438,13 +438,13 @@ export class NvmeofGatewayNodeComponent implements OnInit, OnDestroy, OnChanges 
   }
 
   private isEncryptionEnabled(serviceSpec: CephServiceSpec): boolean {
-   
+
     const spec = serviceSpec.spec;
     return spec?.enable_encryption === true || !!spec?.encryption_key;
   }
 
   private isMtlsEnabled(serviceSpec: CephServiceSpec): boolean {
-    
+
     return serviceSpec.spec?.enable_auth === true;
   }
 

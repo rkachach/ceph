@@ -200,8 +200,7 @@ export class NvmeofGroupFormComponent extends CdForm implements OnInit {
 
                       ssl: group.spec?.ssl,
                       enable_auth: group.spec?.enable_auth,
-                      enable_encryption:
-                        group.spec?.enable_encryption ?? svcSpec.enable_encryption,
+                      enable_encryption: group.spec?.enable_encryption ?? svcSpec.enable_encryption,
                       encryption_key: group.spec?.encryption_key || svcSpec.encryption_key,
                       certificate_source:
                         group.spec?.certificate_source ?? svcSpec.certificate_source,
