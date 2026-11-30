@@ -118,7 +118,7 @@
         <a
           ngbNavLink
           i18n
-          >Daemon Logs</a
+          >Service instance logs</a
         >
         <ng-template ngbNavContent>
           @if (showDaemonLogs && lokiServiceStatus$ | async; as lokiServiceStatus) {
@@ -126,7 +126,7 @@
               <div>
                 <cd-grafana
                   i18n-title
-                  title="Daemon logs"
+                  title="Service instance logs"
                   [grafanaPath]="'explore?'"
                   [type]="'logs'"
                   uid="CrAHE0iZz"
