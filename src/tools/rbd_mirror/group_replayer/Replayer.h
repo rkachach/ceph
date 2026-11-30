@@ -11,6 +11,7 @@
 #include "librbd/mirror/snapshot/Types.h"
 #include "tools/rbd_mirror/Types.h"
 #include "tools/rbd_mirror/group_replayer/Types.h"
+#include <set>
 #include <string>
 
 class Context;
@@ -20,6 +21,7 @@ namespace rbd {
 namespace mirror {
 
 template <typename> class ImageReplayer;
+template <typename> class InstanceWatcher;
 class PoolMetaCache;
 template <typename> struct Threads;
 
@@ -34,14 +36,17 @@ public:
       librados::IoCtx &remote_io_ctx,
       const std::string &global_group_id,
       const std::string& local_mirror_uuid,
+      const std::string& local_mirror_peer_uuid,
       PoolMetaCache* pool_meta_cache,
       std::string local_group_id,
       std::string remote_group_id,
       GroupCtx *local_group_ctx,
+      InstanceWatcher<ImageCtxT> *instance_watcher,
       std::list<std::pair<librados::IoCtx, ImageReplayer<ImageCtxT> *>> *image_replayers) {
     return new Replayer(threads, local_io_ctx, remote_io_ctx, global_group_id,
-        local_mirror_uuid, pool_meta_cache, local_group_id, remote_group_id,
-        local_group_ctx, image_replayers);
+        local_mirror_uuid, local_mirror_peer_uuid, pool_meta_cache,
+        local_group_id, remote_group_id, local_group_ctx, instance_watcher,
+        image_replayers);
   }
 
   Replayer(
@@ -50,10 +55,12 @@ public:
       librados::IoCtx &remote_io_ctx,
       const std::string &global_group_id,
       const std::string& local_mirror_uuid,
+      const std::string& local_mirror_peer_uuid,
       PoolMetaCache* pool_meta_cache,
       std::string local_group_id,
       std::string remote_group_id,
       GroupCtx *local_group_ctx,
+      InstanceWatcher<ImageCtxT> *instance_watcher,
       std::list<std::pair<librados::IoCtx, ImageReplayer<ImageCtxT> *>> *image_replayers);
   ~Replayer();
 
@@ -91,6 +98,10 @@ private:
  * remote group snapshots, validates snapshot synchronization, creates new
  * group snapshots, waits for image replay and marks group snaps to complete,
  * updates group state, and prunes snapshots that are no longer needed.
+ * A membership change restarts bootstrap so the next saved membership is
+ * reconciled before the replayer continues.
+ * On restart, CHECK_LOCAL_GROUP_SNAPSHOTS also finishes the group state update
+ * and restores image replayer limits before validating an incomplete snapshot.
  *
  * STATES:
  * ======
@@ -160,27 +171,37 @@ private:
  *                   v                                                                     |                               v       |
  *    SCAN_FOR_UNSYNCED_GROUP_SNAPSHOTS                                                    |                HANDLE_REPLAY_COMPLETE |
  *                   |                                                                     |                                       |
- *                   v                                                                     |                                       |
- *        TRY_CREATE_GROUP_SNAPSHOT                                                        |                                       |
+ *                   | !unlink_peer_uuids.empty()?                                        ╭─╮                                      |
+ *                   + ------------------------>  MIRROR_GROUP_SNAPSHOT_UNLINK_PEER ---->-╯|╰->----------------------------------> +
+ *                   |                                                                     |                                       |
  *                   |    if all snaps synced                                              |                                       |
  *                   + --------> m_state = STATE_IDLE                                      |                                       |
  *                   |                                                                     |                                       |
  *                   v                                                                     |                                       |
- *       CREATE_GROUP_SNAPSHOT                                                             |                                       |
+ *          PREPARE_GROUP_SNAPSHOT                                                         |                                       |
  *                   |                                                                     |                                       |
  *                   v                                                                     |                                       |
- *             + --- + --------------- +                                                   |                                       |
- *             |                       |                                                   |                                       |
- *             v                       v                                                   |                                       |
- *    CREATE_MIRROR_SNAPSHOT     CREATE_USER_SNAPSHOT                                      |                                       |
- *             | m_retry_validate_snap | m_retry_validate_snap                             |                                       |
- *             v               = true  |               = true                              |                                       |
- *    UPDATE_LOCAL_GROUP_STATE         |                                                   |                                       |
- *             |                       |                                                   |                                       |
- *             v                       v                                                   |                                       |
- *             + --------- + --------- +                                                   |                                       |
- *                         |                                                               v                                       |
- *                         + ------------------------> + <-------------------------------- +                                     ^ |
+ *       LOCAL_GROUP_IMAGE_LIST_BY_ID                                                      |                                       |
+ *                   | load error or membership cannot be resolved                         |                                       |
+ *                   + -------------------------------------------> HANDLE_REPLAY_COMPLETE |                                       |
+ *                   |                                                                     |                                       |
+ *                   v                                                                     |                                       |
+ *         CREATE_USER_GROUP_SNAPSHOTS                                                     |                                       |
+ *                   |                                                                     |                                       |
+ *                   v                                                                     |                                       |
+ *         CREATE_USER_GROUP_SNAPSHOT                                                      |                                       |
+ *                   |                                                                     |                                       |
+ *                   v                                                                     |                                       |
+ *        CREATE_MIRROR_GROUP_SNAPSHOT                                                     |                                       |
+ *                   | m_retry_validate_snap = true                                        |                                       |
+ *                   v                                                                     |                                       |
+ *          UPDATE_LOCAL_GROUP_STATE (skip if group state already enabled)                 |                                       |
+ *                   |                                                                     |                                       |
+ *                   v                                                                     |                                       |
+ *         SET_IMAGE_REPLAYER_LIMITS                                                       |                                       |
+ *                   |                                                                     |                                       |
+ *                   v                                                                     v                                       |
+ *                    +------------------------------> + <-------------------------------- +                                     ^ |
  *                                                     |                                                                         | |
  *                                                     v                             m_retry_validate_snap == false            --+ |
  *                                         SCHEDULE_LOAD_GROUP_SNAPSHOTS --------------------------------------------------------> +
@@ -201,10 +222,10 @@ private:
  *                                 |             MIRROR_SNAPSHOT_COMPLETE      USER_SNAPSHOT_COMPLETE                              |
  *                                 |                         |                         |                                           |
  *                                 |                         v                         v                                           |
- *                                 |         LOCAL_GROUP_IMAGE_LIST_BY_ID      LOCAL_GROUP_IMAGE_LIST_BY_ID                        |
+ *                                 |         LOCAL_GROUP_IMAGE_LIST_BY_ID              |                                           |
  *                                 |                         |                         |                                           |
  *                                 |                         v                         v                                           |
- *                                 |    HANDLE_MIRROR_SNAPSHOT_IMAGE_LIST      HANDLE_USER_SNAPSHOT_IMAGE_LIST                     |
+ *                                 |    HANDLE_MIRROR_SNAPSHOT_IMAGE_LIST              |                                           |
  *                                 |                         |                         |                                           |
  *                                 |                         v                         v                                           |
  *                                 |         POST_MIRROR_SNAPSHOT_CREATED      POST_USER_SNAPSHOT_CREATED                          |
@@ -213,23 +234,32 @@ private:
  *                                 |      CHECK_MIRROR_SNAPSHOT_SYNC_COMPLETE          |                                           |
  *                                 |                         |                         |                                           |
  *                                 |                         v                         |                                           |
- *                                 |            + ---------- + ---------- +            |                                           |
- *                                 |  images    |                         | all image  |                                           |
- *                                 |  syncing   |                         | snapshots  |                                           |
- *                                 |  ( retry   |                         |  sycned    |                                           |
- *                                 |   next     |                         v            |                                           |
- *                                 |   cycle)   |         SET_MIRROR_SNAPSHOT_COMPLETE |                                           |
- *                                 |            |                         |            |                                           |
- *                                 v            v                         v            v                                           |
- *                                 + ---------- + ---------- + ---------- + ---------- +                                         ^ |
+ *                                 |               + ------- + ------- +               |                                           |
+ *                                 |        images |                   | all image     |                                           |
+ *                                 |       syncing |                   | snapshots     |                                           |
+ *                                 |  (retry next  |                   |  synced       |                                           |
+ *                                 |     cycle)    |                   v               |                                           |
+ *                                 |               |    SET_MIRROR_SNAPSHOT_COMPLETE   |                                           |
+ *                                 |               |                   |               |                                           |
+ *                                 |               |                   v               |                                           |
+ *                                 |               | MIRROR_GROUP_SNAPSHOT_UNLINK_PEER |                                           |
+ *                                 |               |                   |               |                                           |
+ *                                 v               v                   v               v                                           |
+ *                                 |               | UNLINK_PEER_UUID_FROM_IMAGE_SNAPS |                                           |
+ *                                 |               |                   |               |                                           |
+ *                                 |               |                   v               |                                           |
+ *                                 |               | UNLINK_PEER_UUID_FROM_GROUP_SNAP  |                                           |
+ *                                 |               |                   |               |                                           |
+ *                                 v               v                   v               v                                           |
+ *                                 + ------------- + ----------------- + ------------- +                                         ^ |
  *                                                           |                                                                   | |
  *                                                           v c_gather waits for all callbacks                                --+ |
  *                                                           + ------------------------------------------------------------------> +
  *
- *
- *
  * PRUNE_CREATING_GROUP_SNAPSHOTS PATH
  * ===================================
+ * On restart, prune CREATING user and non-primary mirror group snapshots.
+ * Remove their image snapshots before removing the group snapshot metadata.
  *
  *      PRUNE_CREATING_GROUP_SNAPSHOTS
  *                 |
@@ -261,9 +291,6 @@ private:
  *     PRUNE_MIRROR_GROUP_SNAPSHOT
  *                 |
  *                 v
- *    MIRROR_GROUP_SNAPSHOT_UNLINK_PEER
- *                 |
- *                 v
  *        PRUNE_GROUP_SNAPSHOT
  *                 |
  *                 v
@@ -279,17 +306,62 @@ private:
  *          LOAD_REPLAYER
  *
  *
+ *  IMAGE SNAPSHOT PRUNING PATH
+ *  ===========================
+ *
+ *      PRUNE_ALL_IMAGE_SNAPSHOTS
+ *                   |
+ *                   | group-owned image
+ *                   |-------------------------> PRUNE_IMAGE_SNAPSHOT
+ *                   |                                  |
+ *                   |                                  v
+ *                   |                       SCHEDULE_LOAD_GROUP_SNAPSHOTS
+ *                   |
+ *                   | standalone image
+ *                   |-------------------------> INSTANCE_REPLAYER_PRUNE_IMAGE_SNAPSHOT
+ *                   |                                  |
+ *                   |                                  v
+ *                   |                       SCHEDULE_LOAD_GROUP_SNAPSHOTS
+ *                   |
+ *                   | detached image
+ *                   |-------------------------> REMOVE_IMAGE_SNAPSHOT_REQUEST
+ *                                                      |
+ *                                                      v
+ *                                           SCHEDULE_LOAD_GROUP_SNAPSHOTS
+ *
+ *      Once all image snapshots are absent, PRUNE_GROUP_SNAPSHOT removes the
+ *      group snapshot and MIRROR_GROUP_SNAPSHOT_UNLINK_PEER drops its peer
+ *      link. Every pending or failed image prune is retried by the scheduler.
+ *
+ *
+ *  HANDLE_REPLAY_COMPLETE PATH
+ *  ===========================
+ *
+ *   HANDLE_REPLAY_COMPLETE
+ *              | m_state = STATE_COMPLETE
+ *              v
+ *     NOTIFY_GROUP_LISTENER
+ *              |
+ *              v
+ *        STATE_COMPLETE
+ *
+ *
  *  SHUTDOWN PATH
  *  =============
  *
  *   SHUT_DOWN
  *      |
- *      + -> CANCEL_LOAD_GROUP_SNAPSHOTS
+ *      v
+ *   STATE_COMPLETE
  *      |
- *      + -> WAIT_FOR_IN_FLIGHT_OPS
- *                |
- *                v
- *           STATE_COMPLETE
+ *      v
+ *   CANCEL_LOAD_GROUP_SNAPSHOTS
+ *      |
+ *      v
+ *   WAIT_FOR_IN_FLIGHT_OPS
+ *      |
+ *      v
+ *   <finish>
  *
  * @endverbatim
  *
@@ -317,11 +389,13 @@ private:
   librados::IoCtx &m_remote_io_ctx;
   std::string m_global_group_id;
   std::string m_local_mirror_uuid;
+  std::string m_local_mirror_peer_uuid;
   std::string m_remote_mirror_uuid;
   PoolMetaCache* m_pool_meta_cache;
   std::string m_local_group_id;
   std::string m_remote_group_id;
   GroupCtx *m_local_group_ctx;
+  InstanceWatcher<ImageCtxT> *m_instance_watcher;
   std::list<std::pair<librados::IoCtx, ImageReplayer<ImageCtxT> *>> *m_image_replayers;
 
   mutable ceph::mutex m_lock;
@@ -332,6 +406,7 @@ private:
   std::vector<cls::rbd::GroupSnapshot> m_local_group_snaps;
   std::vector<cls::rbd::GroupSnapshot> m_remote_group_snaps;
   std::vector<std::pair<std::string, ImageReplayer<ImageCtxT> *>> m_replayers_by_image_id;
+  std::set<std::pair<std::string, uint64_t>> m_prune_image_snapshots_in_progress;
   const cls::rbd::GroupSnapshot* m_last_local_snap = nullptr;
   const cls::rbd::GroupSnapshot* m_prune_group_snap = nullptr;
   bool m_update_group_state = true;
@@ -346,6 +421,7 @@ private:
   std::string m_error_description;
 
   bool m_retry_validate_snap = false;
+  std::string m_last_synced_remote_snap_id;
 
   utime_t m_snapshot_start;
   uint64_t m_last_snapshot_complete_seconds = 0;
@@ -355,6 +431,11 @@ private:
   bool m_check_creating_snaps = true; // check and identify creating snaps just after restart
   bool m_resync_requested = false;
   bool m_refresh_snaps = false;
+
+  std::vector<cls::rbd::GroupImageStatus> m_local_group_images;
+  cls::rbd::GroupSnapshot m_pending_remote_snap;
+  std::vector<cls::rbd::GroupSnapshot> m_pending_user_snapshots;
+  std::vector<cls::rbd::ImageSnapshotSpec> m_pending_local_image_snaps;
 
   bool is_replay_interrupted(std::unique_lock<ceph::mutex>* locker);
 
@@ -393,34 +474,25 @@ private:
 
   void scan_for_unsynced_group_snapshots(std::unique_lock<ceph::mutex>* locker);
 
-  void try_create_group_snapshot(std::string prev_snap_id,
-                                 std::unique_lock<ceph::mutex>* locker);
-  void create_group_snapshot(cls::rbd::GroupSnapshot snap,
-                             std::unique_lock<ceph::mutex>* locker);
+  void prepare_group_snapshot(std::unique_lock<ceph::mutex>* locker,
+    const cls::rbd::GroupSnapshot& mirror_snap,
+    std::vector<cls::rbd::GroupSnapshot> user_snapshots);
+  void handle_prepare_group_snapshot(int r);
+  void create_user_group_snapshots(std::unique_lock<ceph::mutex>* locker);
+  void handle_create_user_group_snapshots(int r);
+  void create_mirror_group_snapshot(std::unique_lock<ceph::mutex>* locker);
+  void handle_create_mirror_group_snapshot(int r);
 
-  void create_mirror_snapshot(
-    cls::rbd::GroupSnapshot *snap,
-    const cls::rbd::MirrorSnapshotState &snap_state,
-    Context *on_finish);
-  void handle_create_mirror_snapshot(
-    int r, const std::string &group_snap_id, Context *on_finish);
-
-  void update_local_group_state(cls::rbd::GroupSnapshot snap);
+  void update_local_group_state(std::unique_lock<ceph::mutex>* locker,
+                                cls::rbd::GroupSnapshot snap);
   void handle_update_local_group_state(int r, cls::rbd::GroupSnapshot snap);
 
   void mirror_snapshot_complete(
     const std::string &group_snap_id, Context *on_finish);
-  void handle_mirror_snapshot_image_list(
-    const std::string &group_snap_id,
-    const cls::rbd::GroupSnapshot &local_snap,
-    const cls::rbd::GroupSnapshot &remote_snap,
-    const std::vector<cls::rbd::GroupImageStatus>& local_images,
-    Context *on_finish);
   void post_mirror_snapshot_created(
     const std::string &group_snap_id,
     const cls::rbd::GroupSnapshot &local_snap,
     const cls::rbd::GroupSnapshot &remote_snap,
-    const std::vector<cls::rbd::GroupImageStatus>& local_images,
     Context *on_finish);
   void handle_post_mirror_snapshot_created(
     int r, const std::string &group_snap_id,
@@ -437,37 +509,38 @@ private:
   void handle_set_mirror_snapshot_complete(
     int r, const std::string &group_snap_id, Context *on_finish);
 
-  void create_user_snapshot(
-    cls::rbd::GroupSnapshot *snap,
-    Context *on_finish);
-  void handle_create_user_snapshot(
+  void create_user_group_snapshot(
+    cls::rbd::GroupSnapshot *snap, Context *on_finish);
+  void write_replay_group_snapshot(const cls::rbd::GroupSnapshot& snap,
+                                    Context* on_finish);
+  void handle_create_user_group_snapshot(
       int r, const std::string &group_snap_id, Context *on_finish);
 
   void user_snapshot_complete(
     const std::string &group_snap_id,
     Context *on_finish);
-  void handle_user_snapshot_image_list(
-    const std::string &group_snap_id,
-    const cls::rbd::GroupSnapshot &local_snap,
-    const cls::rbd::GroupSnapshot &remote_snap,
-    const std::vector<cls::rbd::GroupImageStatus>& local_images,
-    Context *on_finish);
   void post_user_snapshot_created(
     const std::string &group_snap_id,
     const cls::rbd::GroupSnapshot &local_snap,
     const cls::rbd::GroupSnapshot &remote_snap,
-    const std::vector<cls::rbd::GroupImageStatus>& local_images,
     Context *on_finish);
   void handle_post_user_snapshot_created(
     int r, const std::string &group_snap_id, Context *on_finish);
 
-  void mirror_group_snapshot_unlink_peer(const std::string &snap_id);
-  void handle_mirror_group_snapshot_unlink_peer(
-      int r, const std::string &snap_id);
+  void mirror_group_snapshot_unlink_peer(std::unique_lock<ceph::mutex>* locker,
+    const std::string &snap_id, Context *on_unlink);
+  void unlink_peer_uuid_from_image_snaps(
+    cls::rbd::GroupSnapshot *remote_snap, Context *on_unlink);
+  void handle_unlink_peer_uuid_from_image_snaps(
+    int r, cls::rbd::GroupSnapshot *remote_snap, Context *on_unlink);
+  void unlink_peer_uuid_from_group_snap(
+    cls::rbd::GroupSnapshot *remote_snap, Context *on_unlink);
+  void handle_unlink_peer_uuid_from_group_snap(
+    int r, const std::string &group_snap_id, Context *on_unlink);
 
-  void prune_image_snapshot(ImageReplayer<ImageCtxT>* image_replayer,
-      uint64_t snap_id,
-      std::unique_lock<ceph::mutex>& locker);
+  void prune_image_snapshot(const cls::rbd::ImageSnapshotSpec& spec,
+      const std::string& group_snap_id,
+      std::unique_lock<ceph::mutex>* locker);
   bool prune_all_image_snapshots_by_gsid(
       const std::string &group_snap_id,
       const std::vector<cls::rbd::GroupImageStatus>& local_images,
@@ -489,13 +562,18 @@ private:
                            std::unique_lock<ceph::mutex>* locker);
 
   void get_replayers_by_image_id(std::unique_lock<ceph::mutex>* locker);
+  bool mirror_snapshot_membership_matches(
+    const cls::rbd::GroupSnapshot &remote_snap,
+    const std::vector<cls::rbd::GroupImageStatus> &local_group_images,
+    std::vector<cls::rbd::ImageSnapshotSpec> *local_image_snaps,
+    std::unique_lock<ceph::mutex> *locker);
   std::string get_global_image_id(ImageReplayer<ImageCtxT>* image_replayer,
       std::unique_lock<ceph::mutex>& locker);
   void set_image_replayer_end_limits(ImageReplayer<ImageCtxT>* image_replayer,
       uint64_t snap_id, std::unique_lock<ceph::mutex>& locker);
-  void set_image_replayer_limits(const std::string &image_id,
-                                 const cls::rbd::GroupSnapshot *remote_snap,
-                                 std::unique_lock<ceph::mutex>* locker);
+  void set_image_replayer_limits(const cls::rbd::GroupSnapshot *remote_snap,
+    std::unique_lock<ceph::mutex> *locker,
+    const std::string& local_image_id = {});
   void wait_for_in_flight_ops();
   void handle_wait_for_in_flight_ops(int r);
 };
