@@ -29064,6 +29064,10 @@ paths:
                       description: Desired state of the resource, e.g., 'present'
                         or 'removed'
                       type: string
+                    persistent_handles_durability:
+                      description: 'Persistent handles durability policy: ''full_outage''
+                        or ''partial_outage'''
+                      type: string
                     placement:
                       description: Placement configuration for the resource
                       properties:
@@ -29093,6 +29097,22 @@ paths:
                     resource_type:
                       description: ceph.smb.cluster
                       type: string
+                    share_defaults:
+                      description: Default share configuration
+                      properties:
+                        availability:
+                          description: Availability defaults for CephFS shares
+                          properties:
+                            persistent_handles:
+                              description: Enable persistent handles by default for
+                                CephFS shares
+                              type: boolean
+                          required: &id193
+                          - persistent_handles
+                          type: object
+                      required: &id194
+                      - availability
+                      type: object
                     user_group_settings:
                       description: User group settings for user auth mode
                       items:
@@ -29119,6 +29139,8 @@ paths:
                 - custom_dns
                 - public_addrs
                 - placement
+                - persistent_handles_durability
+                - share_defaults
                 type: array
             application/vnd.ceph.api.v1.0+json:
               schema:
@@ -29162,6 +29184,10 @@ paths:
                       description: Desired state of the resource, e.g., 'present'
                         or 'removed'
                       type: string
+                    persistent_handles_durability:
+                      description: 'Persistent handles durability policy: ''full_outage''
+                        or ''partial_outage'''
+                      type: string
                     placement:
                       description: Placement configuration for the resource
                       properties:
@@ -29188,6 +29214,20 @@ paths:
                     resource_type:
                       description: ceph.smb.cluster
                       type: string
+                    share_defaults:
+                      description: Default share configuration
+                      properties:
+                        availability:
+                          description: Availability defaults for CephFS shares
+                          properties:
+                            persistent_handles:
+                              description: Enable persistent handles by default for
+                                CephFS shares
+                              type: boolean
+                          required: *id193
+                          type: object
+                      required: *id194
+                      type: object
                     user_group_settings:
                       description: User group settings for user auth mode
                       items:
@@ -29291,6 +29331,10 @@ paths:
                               description: Desired state of the resource, e.g., 'present'
                                 or 'removed'
                               type: string
+                            persistent_handles_durability:
+                              description: 'Persistent handles durability policy:
+                                ''full_outage'' or ''partial_outage'''
+                              type: string
                             placement:
                               description: Placement configuration for the resource
                               properties:
@@ -29320,6 +29364,22 @@ paths:
                             resource_type:
                               description: ceph.smb.cluster
                               type: string
+                            share_defaults:
+                              description: Default share configuration
+                              properties:
+                                availability:
+                                  description: Availability defaults for CephFS shares
+                                  properties:
+                                    persistent_handles:
+                                      description: Enable persistent handles by default
+                                        for CephFS shares
+                                      type: boolean
+                                  required: &id201
+                                  - persistent_handles
+                                  type: object
+                              required: &id202
+                              - availability
+                              type: object
                             user_group_settings:
                               description: User group settings for user auth mode
                               items:
@@ -29346,6 +29406,8 @@ paths:
                           - custom_dns
                           - public_addrs
                           - placement
+                          - persistent_handles_durability
+                          - share_defaults
                           type: object
                         state:
                           description: The current state of the resource,                        e.g.,
@@ -29416,6 +29478,10 @@ paths:
                               description: Desired state of the resource, e.g., 'present'
                                 or 'removed'
                               type: string
+                            persistent_handles_durability:
+                              description: 'Persistent handles durability policy:
+                                ''full_outage'' or ''partial_outage'''
+                              type: string
                             placement:
                               description: Placement configuration for the resource
                               properties:
@@ -29442,6 +29508,20 @@ paths:
                             resource_type:
                               description: ceph.smb.cluster
                               type: string
+                            share_defaults:
+                              description: Default share configuration
+                              properties:
+                                availability:
+                                  description: Availability defaults for CephFS shares
+                                  properties:
+                                    persistent_handles:
+                                      description: Enable persistent handles by default
+                                        for CephFS shares
+                                      type: boolean
+                                  required: *id201
+                                  type: object
+                              required: *id202
+                              type: object
                             user_group_settings:
                               description: User group settings for user auth mode
                               items:
@@ -29600,6 +29680,10 @@ paths:
                     description: Desired state of the resource, e.g., 'present' or
                       'removed'
                     type: string
+                  persistent_handles_durability:
+                    description: 'Persistent handles durability policy: ''full_outage''
+                      or ''partial_outage'''
+                    type: string
                   placement:
                     description: Placement configuration for the resource
                     properties:
@@ -29629,6 +29713,22 @@ paths:
                   resource_type:
                     description: ceph.smb.cluster
                     type: string
+                  share_defaults:
+                    description: Default share configuration
+                    properties:
+                      availability:
+                        description: Availability defaults for CephFS shares
+                        properties:
+                          persistent_handles:
+                            description: Enable persistent handles by default for
+                              CephFS shares
+                            type: boolean
+                        required: &id211
+                        - persistent_handles
+                        type: object
+                    required: &id212
+                    - availability
+                    type: object
                   user_group_settings:
                     description: User group settings for user auth mode
                     items:
@@ -29654,6 +29754,8 @@ paths:
                 - custom_dns
                 - public_addrs
                 - placement
+                - persistent_handles_durability
+                - share_defaults
                 type: object
             application/vnd.ceph.api.v1.0+json:
               schema:
@@ -29696,6 +29798,10 @@ paths:
                     description: Desired state of the resource, e.g., 'present' or
                       'removed'
                     type: string
+                  persistent_handles_durability:
+                    description: 'Persistent handles durability policy: ''full_outage''
+                      or ''partial_outage'''
+                    type: string
                   placement:
                     description: Placement configuration for the resource
                     properties:
@@ -29722,6 +29828,20 @@ paths:
                   resource_type:
                     description: ceph.smb.cluster
                     type: string
+                  share_defaults:
+                    description: Default share configuration
+                    properties:
+                      availability:
+                        description: Availability defaults for CephFS shares
+                        properties:
+                          persistent_handles:
+                            description: Enable persistent handles by default for
+                              CephFS shares
+                            type: boolean
+                        required: *id211
+                        type: object
+                    required: *id212
+                    type: object
                   user_group_settings:
                     description: User group settings for user auth mode
                     items:
@@ -30167,6 +30287,16 @@ paths:
             application/json:
               schema:
                 properties:
+                  availability:
+                    description: Availability configuration for the CephFS share
+                    properties:
+                      persistent_handles:
+                        description: Indicates if persistent handles are enabled for
+                          the share
+                        type: boolean
+                    required: &id223
+                    - persistent_handles
+                    type: object
                   browseable:
                     description: Indicates if the share is browseable
                     type: boolean
@@ -30240,6 +30370,7 @@ paths:
                 - name
                 - readonly
                 - browseable
+                - availability
                 - cephfs
                 - read_iops_limit
                 - write_iops_limit
@@ -30251,6 +30382,15 @@ paths:
             application/vnd.ceph.api.v1.0+json:
               schema:
                 properties:
+                  availability:
+                    description: Availability configuration for the CephFS share
+                    properties:
+                      persistent_handles:
+                        description: Indicates if persistent handles are enabled for
+                          the share
+                        type: boolean
+                    required: *id223
+                    type: object
                   browseable:
                     description: Indicates if the share is browseable
                     type: boolean
@@ -30357,6 +30497,17 @@ paths:
                         resource:
                           description: Resource
                           properties:
+                            availability:
+                              description: Availability configuration for the CephFS
+                                share
+                              properties:
+                                persistent_handles:
+                                  description: Indicates if persistent handles are
+                                    enabled for the share
+                                  type: boolean
+                              required: &id226
+                              - persistent_handles
+                              type: object
                             browseable:
                               description: Indicates if the share is browseable
                               type: boolean
@@ -30431,6 +30582,7 @@ paths:
                           - name
                           - readonly
                           - browseable
+                          - availability
                           - cephfs
                           - read_iops_limit
                           - write_iops_limit
@@ -30469,6 +30621,16 @@ paths:
                         resource:
                           description: Resource
                           properties:
+                            availability:
+                              description: Availability configuration for the CephFS
+                                share
+                              properties:
+                                persistent_handles:
+                                  description: Indicates if persistent handles are
+                                    enabled for the share
+                                  type: boolean
+                              required: *id226
+                              type: object
                             browseable:
                               description: Indicates if the share is browseable
                               type: boolean
@@ -30717,6 +30879,16 @@ paths:
             application/json:
               schema:
                 properties:
+                  availability:
+                    description: Availability configuration for the CephFS share
+                    properties:
+                      persistent_handles:
+                        description: Indicates if persistent handles are enabled for
+                          the share
+                        type: boolean
+                    required: &id231
+                    - persistent_handles
+                    type: object
                   browseable:
                     description: Indicates if the share is browseable
                     type: boolean
@@ -30790,6 +30962,7 @@ paths:
                 - name
                 - readonly
                 - browseable
+                - availability
                 - cephfs
                 - read_iops_limit
                 - write_iops_limit
@@ -30801,6 +30974,15 @@ paths:
             application/vnd.ceph.api.v1.0+json:
               schema:
                 properties:
+                  availability:
+                    description: Availability configuration for the CephFS share
+                    properties:
+                      persistent_handles:
+                        description: Indicates if persistent handles are enabled for
+                          the share
+                        type: boolean
+                    required: *id231
+                    type: object
                   browseable:
                     description: Indicates if the share is browseable
                     type: boolean
