@@ -3523,7 +3523,7 @@ int NSFSBucket::list(const DoutPrefixProvider* dpp, ListParams& params,
     std::vector<std::unique_ptr<MultipartUpload>> uploads;
     std::string marker;
     int ret = list_multiparts(dpp, "", marker, "",
-			      max, uploads, nullptr,
+			      max, false, uploads, nullptr,
 			      &results.is_truncated, y);
     if (ret < 0)
       return ret;
@@ -3962,6 +3962,7 @@ int NSFSBucket::list_multiparts(const DoutPrefixProvider *dpp,
 				  std::string& marker,
 				  const std::string& delim,
 				  const int& max_uploads,
+                                  const bool allow_unordered, // ignored for now
 				  std::vector<std::unique_ptr<MultipartUpload>>& uploads,
 				  std::map<std::string, bool> *common_prefixes,
 				  bool *is_truncated, optional_yield y)
