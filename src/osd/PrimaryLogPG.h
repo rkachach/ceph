@@ -951,6 +951,8 @@ protected:
   OpRequestRef active_coro_op = nullptr;
   std::shared_ptr<resume_token_t> coro_resumer = nullptr;
   OpContext* active_coro_ctx = nullptr;
+  // true while the op's coroutine is suspended waiting for its async reads
+  bool coro_awaits_reads = false;
 
   /**
    * Grabs locks for OpContext, should be cleaned up in close_op_ctx
@@ -1685,6 +1687,7 @@ public:
   void do_op_impl(OpRequestRef op, ThreadPool::TPHandle *handle = nullptr);
   void do_op(OpRequestRef& op, ThreadPool::TPHandle *handle = nullptr);
   void on_coroutine_complete();
+  void stop_coroutine();
   void record_write_error(OpRequestRef op, const hobject_t &soid,
 			  MOSDOpReply *orig_reply, int r,
 			  OpContext *ctx_for_op_returns=nullptr);
