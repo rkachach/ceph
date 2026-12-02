@@ -15,6 +15,7 @@
 
 #pragma once
 
+#include "include/expected.hpp"
 #include <boost/intrusive/list.hpp>
 #include <utility>
 #include <fmt/format.h>
@@ -76,6 +77,10 @@ struct ECCommon {
 
   virtual ~ECCommon() = default;
 
+  static bool is_cross_zone(ECListener *parent,
+                            const ECUtil::stripe_info_t &sinfo,
+                            pg_shard_t peer);
+
   virtual void handle_sub_write(
       pg_shard_t from,
       OpRequestRef msg,
@@ -99,14 +104,12 @@ struct ECCommon {
 
   struct shard_read_t {
     extent_set extents;
-    std::optional<std::vector<std::pair<int, int>>> subchunk;
     pg_shard_t pg_shard;
     bool omap_source = false;
     bool operator==(const shard_read_t &other) const;
 
     void print(std::ostream &os) const {
       os << "shard_read_t(extents=[" << extents << "]"
-          << ", subchunk=" << subchunk
           << ", pg_shard=" << pg_shard
           << ", omap_source=" << omap_source
           << ")";
@@ -209,7 +212,7 @@ struct ECCommon {
     std::optional<std::map<std::string, ceph::buffer::list, std::less<>>> attrs;
     std::optional<ceph::buffer::list> omap_header;
     std::optional<std::map<std::string, ceph::buffer::list>> omap_entries;
-    bool omap_complete;
+    bool omap_complete = false;
     ECUtil::shard_extent_map_t buffers_read;
     ECUtil::shard_extent_set_t processed_read_requests;
     shard_id_set zero_length_reads;
@@ -314,6 +317,9 @@ struct ECCommon {
     std::set<pg_shard_t> in_progress;
 
     std::list<ECUtil::log_entry_t> debug_log;
+
+    // Recorded at dispatch time for cross-zone shard read latency tracking
+    std::map<pg_shard_t, utime_t> cross_zone_read_dispatch_time;
 
     ReadOp(
         int priority,
@@ -475,6 +481,8 @@ struct ECCommon {
         shard_id_set &have,
         shard_id_map<pg_shard_t> &shards,
         bool for_recovery,
+        int local_zone,
+        bool allow_remote_zone,
         const std::optional<std::set<pg_shard_t>> &error_shards = std::nullopt);
 
     std::pair<const shard_id_set, const shard_id_set> get_readable_writable_shard_id_sets();
@@ -492,6 +500,14 @@ struct ECCommon {
         ECUtil::shard_extent_map_t buffers_read,
         ec_align_t read,
         bufferlist *outbl);
+    /// Helper function to select available shards for reading
+    tl::expected<std::tuple<shard_id_set, shard_id_map<pg_shard_t>, shard_id_set>, int>
+    select_shards_for_read(
+        const hobject_t &hoid,
+        const shard_id_set &want,
+        bool for_recovery,
+        bool allow_remote_zone,
+        const std::optional<std::set<pg_shard_t>> &error_shards);
 
     /// Returns to_read replicas sufficient to reconstruct want
     int get_min_avail_to_read_shards(
@@ -500,7 +516,7 @@ struct ECCommon {
         bool do_redundant_reads,
         ///< [in] true if we want to issue redundant reads to reduce latency
         read_request_t &read_request,
-        ///< [out] shard_reads, corresponding subchunks / other sub reads to read
+        ///< [out] shard_reads to read
         const std::optional<std::set<pg_shard_t>> &error_shards = std::nullopt
         //< [in] Shards where reads have failed (optional)
       ); ///< @return error code, 0 on success
@@ -573,6 +589,9 @@ struct ECCommon {
 
       /// In progress write state.
       int pending_commits = 0;
+
+      // Dispatch time per cross-zone shard sub-write, recorded at send for latency tracking
+      std::map<pg_shard_t, utime_t> cross_zone_write_dispatch_time;
 
       bool write_in_progress() const {
         return pending_commits != 0;
@@ -667,7 +686,6 @@ struct ECCommon {
     using OpRef = std::shared_ptr<Op>;
 
     std::map<ceph_tid_t, OpRef> tid_to_op_map; /// Owns Op structure
-    std::map<hobject_t, eversion_t> oid_to_version;
 
     std::list<OpRef> waiting_commit;
     eversion_t completed_to;
@@ -731,7 +749,7 @@ struct ECCommon {
     // Set by on_change, forces first write in each interval to be
     // a full write to avoid PWLC spanning intervals. Fixes
     // https://tracker.ceph.com/issues/73891
-    bool first_write_in_interval;
+    bool first_write_in_interval = false;
 
     RMWPipeline(CephContext *cct,
                 ceph::ErasureCodeInterfaceRef ec_impl,
@@ -848,6 +866,9 @@ struct ECCommon {
       
       ObjectContextRef obc;
       std::set<pg_shard_t> waiting_on_pushes;
+
+      // Dispatch time per cross-zone shard push, recorded at send for latency tracking
+      std::map<pg_shard_t, utime_t> cross_zone_recovery_push_dispatch_time;
 
       void dump(ceph::Formatter *f) const;
 

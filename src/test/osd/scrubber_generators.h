@@ -117,6 +117,9 @@ struct pool_conf_t {
   std::string name{"rep_pool"};
   uint8_t type{pg_pool_t::TYPE_REPLICATED};
   std::optional<erasure_code_profile_conf_t> erasure_code_profile;
+  // an erasure coded pool without allow_ec_optimizations when false
+  bool ec_optimizations{true};
+  std::set<shard_id_t> nonprimary_shards;
 };
 
 using attr_t = std::map<std::string, std::string>;
@@ -238,7 +241,8 @@ struct RealObjsConf {
   std::vector<RealObj> objs;
 };
 
-RealObjsConf make_erasure_code_configuration(int8_t k, int8_t m);
+RealObjsConf make_erasure_code_configuration(int8_t k, int8_t m,
+                                             int num_zones = 1);
 
 CorruptFuncList make_erasure_code_hash_corruption_functions(int num_osds);
 
@@ -261,6 +265,13 @@ RealObjsConfList make_real_objs_conf(int64_t pool_id,
  * to be used as the 'snap_mapper')
  */
 all_clones_snaps_t all_clones(const RealObj& head_obj);
+bufferlist encode_object_info(
+    const hobject_t& soid,
+    eversion_t version,
+    uint64_t size,
+    eversion_t prior_version = eversion_t{},
+    std::map<shard_id_t, eversion_t> shard_versions = {});
+
 }  // namespace ScrubGenerator
 
 template <>

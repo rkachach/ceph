@@ -13,9 +13,7 @@ import { PipesModule } from '~/app/shared/pipes/pipes.module';
 
 import { ActionLabels, URLVerbs } from '~/app/shared/constants/app.constants';
 
-import { FeatureTogglesGuardService } from '~/app/shared/services/feature-toggles-guard.service';
-import { ModuleStatusGuardService } from '~/app/shared/services/module-status-guard.service';
-
+import { ContextComponent } from '~/app/core/context/context.component';
 import { SharedModule } from '~/app/shared/shared.module';
 import { PerformanceCounterModule } from '../performance-counter/performance-counter.module';
 import { RgwBucketDetailsComponent } from './rgw-bucket-details/rgw-bucket-details.component';
@@ -52,7 +50,7 @@ import { RgwSyncMetadataInfoComponent } from './rgw-sync-metadata-info/rgw-sync-
 import { RgwSyncDataInfoComponent } from './rgw-sync-data-info/rgw-sync-data-info.component';
 import { BucketTagModalComponent } from './bucket-tag-modal/bucket-tag-modal.component';
 import { NfsModule } from '../nfs/nfs.module';
-import { NfsFormComponent } from '../nfs/nfs-form/nfs-form.component';
+import { nfsParentRoute } from '../nfs/nfs.routes';
 import { RgwMultisiteSyncPolicyComponent } from './rgw-multisite-sync-policy/rgw-multisite-sync-policy.component';
 import { RgwMultisiteSyncPolicyFormComponent } from './rgw-multisite-sync-policy-form/rgw-multisite-sync-policy-form.component';
 import { RgwConfigurationPageComponent } from './rgw-configuration-page/rgw-configuration-page.component';
@@ -104,6 +102,7 @@ import ChevronUpIcon from '@carbon/icons/es/chevron--up/16';
 import ProgressBarRoundIcon from '@carbon/icons/es/progress-bar--round/32';
 import ToolsIcon from '@carbon/icons/es/tools/32';
 import UserAccessLocked from '@carbon/icons/es/user--access-locked/16';
+import UserAdmin from '@carbon/icons/es/user--admin/16';
 
 import { ProductiveCardComponent } from '~/app/shared/components/productive-card/productive-card.component';
 import { TimePickerComponent } from '~/app/shared/components/time-picker/time-picker.component';
@@ -118,7 +117,6 @@ import { RgwBucketTieringFormComponent } from './rgw-bucket-tiering-form/rgw-buc
 import { RgwBucketLifecycleListComponent } from './rgw-bucket-lifecycle-list/rgw-bucket-lifecycle-list.component';
 import { RgwRateLimitComponent } from './rgw-rate-limit/rgw-rate-limit.component';
 import { RgwRateLimitDetailsComponent } from './rgw-rate-limit-details/rgw-rate-limit-details.component';
-import { NfsClusterComponent } from '../nfs/nfs-cluster/nfs-cluster.component';
 import { SmbModule } from '../smb/smb.module';
 import { smbParentRoute } from '../smb/smb.routes';
 import { RgwTopicListComponent } from './rgw-topic-list/rgw-topic-list.component';
@@ -129,7 +127,6 @@ import { RgwNotificationFormComponent } from './rgw-notification-form/rgw-notifi
 import { ComponentsModule } from '~/app/shared/components/components.module';
 import { RgwAccountRolesListComponent } from './rgw-account-roles-list/rgw-account-roles-list.component';
 import { RgwAccountRoleFormComponent } from './rgw-account-role-form/rgw-account-role-form.component';
-import { NfsClusterFormComponent } from '../nfs/nfs-cluster-form/nfs-cluster-form.component';
 
 @NgModule({
   imports: [
@@ -177,7 +174,8 @@ import { NfsClusterFormComponent } from '../nfs/nfs-cluster-form/nfs-cluster-for
     ComponentsModule,
     ContentSwitcherModule,
     NfsModule,
-    SmbModule
+    SmbModule,
+    ContextComponent
   ],
   exports: [
     RgwDaemonDetailsComponent,
@@ -264,7 +262,8 @@ export class RgwModule {
       ChevronUpIcon,
       ProgressBarRoundIcon,
       ToolsIcon,
-      UserAccessLocked
+      UserAccessLocked,
+      UserAdmin
     ]);
   }
 }
@@ -391,38 +390,7 @@ const routes: Routes = [
       }
     ]
   },
-  {
-    path: 'nfs',
-    canActivateChild: [FeatureTogglesGuardService, ModuleStatusGuardService],
-    data: {
-      moduleStatusGuardConfig: {
-        uiApiPath: 'nfs-ganesha',
-        redirectTo: 'error',
-        section: 'nfs-ganesha',
-        section_info: 'NFS GANESHA',
-        header: 'NFS-Ganesha is not configured'
-      },
-      breadcrumbs: 'NFS'
-    },
-    children: [
-      { path: '', component: NfsClusterComponent },
-      {
-        path: `${URLVerbs.EDIT}/:cluster_id`,
-        component: NfsClusterFormComponent,
-        data: { breadcrumbs: ActionLabels.EDIT }
-      },
-      {
-        path: `${URLVerbs.CREATE}/:cluster_id`,
-        component: NfsFormComponent,
-        data: { breadcrumbs: ActionLabels.CREATE }
-      },
-      {
-        path: `${URLVerbs.EDIT}/:cluster_id/:export_id`,
-        component: NfsFormComponent,
-        data: { breadcrumbs: ActionLabels.EDIT }
-      }
-    ]
-  },
+  nfsParentRoute(true, 'NFS'),
   smbParentRoute(true, 'SMB'),
   {
     path: 'configuration',

@@ -3,7 +3,7 @@ import json
 import logging
 import re
 import socket
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Union, cast
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union, cast
 
 from ceph.deployment.utils import wrap_ipv6
 
@@ -15,7 +15,8 @@ except ImportError:
     GRPC_AVAILABLE = False
 
 import orchestrator
-from ceph.deployment.service_spec import IngressSpec, NFSServiceSpec, PlacementSpec
+from ceph.deployment.service_spec import IngressSpec, NFSServiceSpec, PlacementSpec, \
+    ServiceSpec
 from mgr_module import NFS_POOL_NAME as POOL_NAME
 from object_format import ErrorResponse
 from orchestrator.module import IngressType
@@ -29,14 +30,14 @@ from .utils import (
     NonFatalError,
     available_clusters,
     conf_obj_name,
+    get_nfs_spec_for_cluster,
     restart_nfs_service,
     redeploy_nfs_service,
     user_conf_obj_name,
     USER_CONF_PREFIX,
     qos_conf_obj_name,
     normalize_auth_entity,
-    entity_belongs_to_nfs_cluster,
-    get_nfs_spec_for_cluster)
+    entity_belongs_to_nfs_cluster)
 from .rados_utils import NFSRados
 
 if TYPE_CHECKING:
@@ -178,6 +179,25 @@ def update_nfs_client_caps(mgr: 'MgrModule', cluster_id: str) -> bool:
     except Exception as e:
         log.exception('Error updating NFS client caps for %s: %s', cluster_id, e)
         return False
+
+
+def _backend_ports_from_daemon(ports: Optional[List[int]]) -> Dict[str, Optional[int]]:
+    """Map NFS daemon ports to named fields.
+
+    NFSServiceSpec.get_port_start() orders ports as:
+    data/nfs, monitoring, cluster_qos, and optionally rdma. Colocated
+    daemons can use different values than the base service-spec ports, so
+    callers should prefer these per-daemon values over the cluster spec.
+    """
+    port_list = list(ports or [])
+    result: Dict[str, Optional[int]] = {
+        'port': port_list[0] if port_list else None,
+    }
+    if len(port_list) > 1:
+        result['monitoring_port'] = port_list[1]
+    if len(port_list) > 3:
+        result['rdma_port'] = port_list[3]
+    return result
 
 
 def _is_log_only_config(nfs_config: str) -> bool:
@@ -408,6 +428,8 @@ class NFSCluster:
             ip_addrs: Optional[Dict[str, str]] = None,
             monitoring_ip_addrs: Optional[Dict[str, str]] = None,
             monitoring_port: Optional[int] = None,
+            ingress_placement: Optional[str] = None,
+            networks: Optional[List[str]] = None,
             clients_per_pool: Optional[int] = None,
     ) -> None:
         if not port:
@@ -428,14 +450,14 @@ class NFSCluster:
             virtual_ip_for_ganesha: Optional[str] = None
             keepalive_only: bool = False
             enable_haproxy_protocol: bool = False
-            if ingress_mode != IngressType.haproxy_standard:
-                virtual_ip_for_ganesha = virtual_ip.split('/')[0]
             if ingress_mode == IngressType.haproxy_protocol:
                 enable_haproxy_protocol = True
             elif ingress_mode == IngressType.keepalive_only:
                 keepalive_only = True
+                virtual_ip_for_ganesha = virtual_ip.split('/')[0]
                 ganesha_port = port
                 frontend_port = None
+
             spec = NFSServiceSpec(service_type='nfs', service_id=cluster_id,
                                   placement=pspec,
                                   # use non-default port so we don't conflict with ingress
@@ -463,6 +485,7 @@ class NFSCluster:
                                   ip_addrs=ip_addrs,
                                   monitoring_ip_addrs=monitoring_ip_addrs,
                                   monitoring_port=monitoring_port,
+                                  networks=networks,
                                   clients_per_pool=clients_per_pool)
             completion = self.mgr.apply_nfs(spec)
             orchestrator.raise_if_exception(completion)
@@ -503,11 +526,149 @@ class NFSCluster:
                                   ip_addrs=ip_addrs,
                                   monitoring_ip_addrs=monitoring_ip_addrs,
                                   monitoring_port=monitoring_port,
+                                  networks=networks,
                                   clients_per_pool=clients_per_pool)
             completion = self.mgr.apply_nfs(spec)
             orchestrator.raise_if_exception(completion)
         log.debug("Successfully deployed nfs daemons with cluster id %s and placement %s",
                   cluster_id, placement)
+
+    def prepare_cluster_update(
+            self,
+            existing_nfs: NFSServiceSpec,
+            existing_ingress: Optional[IngressSpec],
+            cluster_id: str,
+            placement: Optional[str] = None,
+            virtual_ip: Optional[str] = None,
+            ingress_mode: Optional[IngressType] = None,
+            port: Optional[int] = None,
+            enable_nfsv3: Optional[bool] = None,
+            ip_addrs: Optional[Dict[str, str]] = None,
+            monitoring_port: Optional[int] = None,
+            enable_rdma: Optional[bool] = None,
+            rdma_port: Optional[int] = None,
+            ingress_placement: Optional[str] = None,
+            networks: Optional[List[str]] = None,
+    ) -> Tuple[NFSServiceSpec, Optional[IngressSpec]]:
+        """Build an updated NFS spec from the deployed spec.
+
+        Fields the editor does not send, such as TLS, KMIP, metrics, and
+        monitoring address bindings, stay as they are. Only the requested
+        placement, protocol, and ingress settings are replaced.
+        """
+        spec = cast(NFSServiceSpec, ServiceSpec.from_json(existing_nfs.to_json()))
+        # Prefer an explicit port. If omitted, reuse the deployed ingress
+        # frontend when HA is present; otherwise keep the NFS service port.
+        # Do not infer by subtracting 10000 (standalone listeners above 10000
+        # are valid).
+        stored_port = getattr(spec, 'port', None)
+        if port:
+            client_port = port
+        elif existing_ingress is not None and not existing_ingress.keepalive_only:
+            client_port = existing_ingress.frontend_port or 2049
+        else:
+            client_port = stored_port or 2049
+        if placement is not None:
+            spec.placement = PlacementSpec.from_string(placement)
+        if networks is not None:
+            spec.networks = networks
+        if ip_addrs is not None:
+            spec.ip_addrs = ip_addrs
+        if monitoring_port is not None:
+            spec.monitoring_port = int(monitoring_port)
+        if enable_rdma is not None:
+            spec.enable_rdma = enable_rdma
+        if rdma_port is not None:
+            spec.rdma_port = int(rdma_port)
+        if enable_nfsv3 is not None:
+            spec.enable_nfsv3 = enable_nfsv3
+
+        updated_ingress: Optional[IngressSpec] = None
+        if virtual_ip:
+            if not ingress_mode:
+                # Partial updates reuse the deployed VIP without sending mode.
+                # Keep the existing ingress type; default only when adding HA.
+                if existing_ingress is not None:
+                    if existing_ingress.keepalive_only:
+                        ingress_mode = IngressType.keepalive_only
+                    elif existing_ingress.enable_haproxy_protocol:
+                        ingress_mode = IngressType.haproxy_protocol
+                    else:
+                        ingress_mode = IngressType.haproxy_standard
+                else:
+                    ingress_mode = IngressType.default
+            ingress_mode = ingress_mode.canonicalize()
+            ingress_pspec = (PlacementSpec.from_string(ingress_placement)
+                             if ingress_placement else None)
+            keepalive_only = ingress_mode == IngressType.keepalive_only
+            enable_haproxy_protocol = ingress_mode == IngressType.haproxy_protocol
+            if keepalive_only:
+                spec.placement.count = 1
+                if ingress_pspec:
+                    ingress_pspec.count = 1
+                spec.port = client_port
+                spec.virtual_ip = virtual_ip.split('/')[0]
+                spec.enable_haproxy_protocol = False
+                spec.networks = []
+                spec.ip_addrs = None
+                frontend_port = None
+            else:
+                spec.port = 10000 + client_port
+                spec.virtual_ip = None
+                spec.enable_haproxy_protocol = enable_haproxy_protocol
+                frontend_port = client_port
+
+            # Only replace ingress placement when the caller sent one. Omission
+            # must keep dedicated ingress hosts; "same as NFS" is an explicit send.
+            if existing_ingress is not None:
+                updated_ingress = cast(
+                    IngressSpec, ServiceSpec.from_json(existing_ingress.to_json()))
+                updated_ingress.virtual_ip = virtual_ip
+                if ingress_pspec is not None:
+                    updated_ingress.placement = ingress_pspec
+                elif keepalive_only and updated_ingress.placement is not None:
+                    updated_ingress.placement.count = 1
+                updated_ingress.backend_service = 'nfs.' + cluster_id
+                updated_ingress.keepalive_only = keepalive_only
+                updated_ingress.enable_haproxy_protocol = enable_haproxy_protocol
+                # Always apply the derived frontend port so an edit that changes
+                # only the service port is not skipped by an equality check.
+                # Keep a configured monitor port; the editor cannot set it.
+                updated_ingress.frontend_port = frontend_port
+                if updated_ingress.monitor_port is None:
+                    updated_ingress.monitor_port = 7000 + client_port
+            else:
+                updated_ingress = IngressSpec(
+                    service_type='ingress',
+                    service_id='nfs.' + cluster_id,
+                    backend_service='nfs.' + cluster_id,
+                    placement=ingress_pspec or spec.placement,
+                    frontend_port=frontend_port,
+                    monitor_port=7000 + client_port,
+                    virtual_ip=virtual_ip,
+                    keepalive_only=keepalive_only,
+                    enable_haproxy_protocol=enable_haproxy_protocol)
+        else:
+            if port:
+                spec.port = port
+            spec.virtual_ip = None
+            spec.enable_haproxy_protocol = False
+
+        spec.validate()
+        if updated_ingress is not None:
+            updated_ingress.validate()
+        return spec, updated_ingress
+
+    def apply_prepared_cluster_update(
+            self,
+            nfs_spec: NFSServiceSpec,
+            ingress_spec: Optional[IngressSpec],
+    ) -> None:
+        completion = self.mgr.apply_nfs(nfs_spec)
+        orchestrator.raise_if_exception(completion)
+        if ingress_spec is not None:
+            completion = self.mgr.apply_ingress(ingress_spec)
+            orchestrator.raise_if_exception(completion)
 
     def create_empty_rados_obj(self, cluster_id: str) -> None:
         common_conf = conf_obj_name(cluster_id)
@@ -551,6 +712,8 @@ class NFSCluster:
             ip_addrs: Optional[Dict[str, str]] = None,
             monitoring_ip_addrs: Optional[Dict[str, str]] = None,
             monitoring_port: Optional[int] = None,
+            ingress_placement: Optional[str] = None,
+            networks: Optional[List[str]] = None,
             clients_per_pool: Optional[int] = None,
     ) -> None:
         try:
@@ -565,6 +728,12 @@ class NFSCluster:
                 raise NFSInvalidOperation('ingress currently requires a virtual_ip')
             if ingress_mode and not ingress:
                 raise NFSInvalidOperation('--ingress-mode must be passed along with --ingress')
+            if ingress_mode == IngressType.keepalive_only \
+                    and (networks or ip_addrs):
+                raise NFSInvalidOperation(
+                    'networks and bind addresses cannot be used with keepalive-only '
+                    'ingress mode; they conflict with virtual_ip'
+                )
             invalid_str = re.search('[^A-Za-z0-9-_.]', cluster_id)
             if invalid_str:
                 raise NFSInvalidOperation(f"cluster id {cluster_id} is invalid. "
@@ -575,48 +744,73 @@ class NFSCluster:
             self.create_empty_rados_obj(cluster_id)
 
             if cluster_id not in available_clusters(self.mgr):
-                self._call_orch_apply_nfs(
-                    cluster_id=cluster_id,
-                    placement=placement,
-                    virtual_ip=virtual_ip,
-                    ingress_mode=ingress_mode,
-                    port=port,
-                    cluster_qos_config=cluster_qos_config,
-                    enable_nfsv3=enable_nfsv3,
-                    enable_nfs_metrics=enable_nfs_metrics,
-                    ssl=ssl,
-                    ssl_cert=ssl_cert,
-                    ssl_key=ssl_key,
-                    ssl_ca_cert=ssl_ca_cert,
-                    tls_ktls=tls_ktls,
-                    tls_debug=tls_debug,
-                    tls_min_version=tls_min_version,
-                    tls_ciphers=tls_ciphers,
-                    enable_rdma=enable_rdma,
-                    rdma_port=rdma_port,
-                    enable_virtual_server=enable_virtual_server,
-                    kmip_cert=kmip_cert,
-                    kmip_key=kmip_key,
-                    kmip_ca_cert=kmip_ca_cert,
-                    kmip_host_list=kmip_host_list,
-                    ip_addrs=ip_addrs,
-                    monitoring_ip_addrs=monitoring_ip_addrs,
-                    monitoring_port=monitoring_port,
-                    clients_per_pool=clients_per_pool
-                )
+                try:
+                    self._call_orch_apply_nfs(
+                        cluster_id=cluster_id,
+                        placement=placement,
+                        virtual_ip=virtual_ip,
+                        ingress_mode=ingress_mode,
+                        port=port,
+                        cluster_qos_config=cluster_qos_config,
+                        enable_nfsv3=enable_nfsv3,
+                        enable_nfs_metrics=enable_nfs_metrics,
+                        ssl=ssl,
+                        ssl_cert=ssl_cert,
+                        ssl_key=ssl_key,
+                        ssl_ca_cert=ssl_ca_cert,
+                        tls_ktls=tls_ktls,
+                        tls_debug=tls_debug,
+                        tls_min_version=tls_min_version,
+                        tls_ciphers=tls_ciphers,
+                        enable_rdma=enable_rdma,
+                        rdma_port=rdma_port,
+                        enable_virtual_server=enable_virtual_server,
+                        kmip_cert=kmip_cert,
+                        kmip_key=kmip_key,
+                        kmip_ca_cert=kmip_ca_cert,
+                        kmip_host_list=kmip_host_list,
+                        ip_addrs=ip_addrs,
+                        monitoring_ip_addrs=monitoring_ip_addrs,
+                        monitoring_port=monitoring_port,
+                        ingress_placement=ingress_placement,
+                        networks=networks,
+                        clients_per_pool=clients_per_pool
+                    )
+                except Exception:
+                    try:
+                        self.delete_config_obj(cluster_id)
+                    except Exception:
+                        log.exception(
+                            "Failed to clean up rados objects after NFS cluster "
+                            "create failure for %s", cluster_id)
+                    raise
                 return
             raise NonFatalError(f"{cluster_id} cluster already exists")
         except Exception as e:
             log.exception(f"NFS Cluster {cluster_id} could not be created")
             raise ErrorResponse.wrap(e)
 
+    def remove_ingress_service(self,
+                               cluster_id: str,
+                               existing_ingress: Optional[Any] = None) -> None:
+        """Remove ingress.nfs.<cluster_id> when an ingress service is present.
+
+        existing_ingress=None means there is nothing to remove. Pass a non-None
+        value (the described IngressSpec, or True when presence is assumed) to
+        attempt removal; failure is propagated so callers are not left half-changed.
+        """
+        if existing_ingress is None:
+            return
+        completion = self.mgr.remove_service(f'ingress.nfs.{cluster_id}')
+        orchestrator.raise_if_exception(completion)
+
     def delete_nfs_cluster(self, cluster_id: str) -> None:
         try:
             cluster_list = available_clusters(self.mgr)
             if cluster_id in cluster_list:
                 self.mgr.export_mgr.delete_all_exports(cluster_id)
-                completion = self.mgr.remove_service('ingress.nfs.' + cluster_id)
-                orchestrator.raise_if_exception(completion)
+                # Cluster delete always attempts ingress removal (assumed present).
+                self.remove_ingress_service(cluster_id, existing_ingress=True)
                 completion = self.mgr.remove_service('nfs.' + cluster_id)
                 orchestrator.raise_if_exception(completion)
             # The NFS service may have already been removed via 'ceph orch rm'.
@@ -782,11 +976,13 @@ class NFSCluster:
         placement, and ingress configuration.
         """
         # Get all NFS daemons
-        completion = self.mgr.list_daemons(daemon_type='nfs')
-        all_nfs_daemons = orchestrator.raise_if_exception(completion)
-
-        # Filter daemons for this cluster
-        cluster_daemons = [d for d in all_nfs_daemons if d.service_id() == cluster_id]
+        cluster_daemons = []
+        try:
+            completion = self.mgr.list_daemons(daemon_type='nfs')
+            all_nfs_daemons = orchestrator.raise_if_exception(completion) or []
+            cluster_daemons = [d for d in all_nfs_daemons if d.service_id() == cluster_id]
+        except orchestrator.OrchestratorError:
+            log.debug("Failed to list NFS daemons for cluster %s", cluster_id)
 
         # Cache hosts data to avoid O(n) orchestrator calls
         hosts_map = {}
@@ -802,6 +998,7 @@ class NFSCluster:
         virtual_ip: Optional[str] = None
         ingress_port: Optional[int] = None
         monitor_port: Optional[int] = None
+        ingress_placement = None
 
         sc = self.mgr.describe_service(
             service_type='ingress',
@@ -812,7 +1009,10 @@ class NFSCluster:
             if ingress_services:
                 svc = ingress_services[0]
                 spec = cast(IngressSpec, svc.spec)
-                virtual_ip = svc.virtual_ip.split('/')[0] if svc.virtual_ip else None
+                if spec.placement:
+                    ingress_placement = spec.placement
+                # Keep the configured CIDR so edit UIs can preserve/resubmit it.
+                virtual_ip = spec.virtual_ip or svc.virtual_ip or None
                 if spec.keepalive_only:
                     ingress_mode = IngressType.keepalive_only
                 elif spec.enable_haproxy_protocol:
@@ -847,12 +1047,13 @@ class NFSCluster:
                 # Get daemon status
                 status = orchestrator.DaemonDescriptionStatus.to_str(daemon.status)
 
-                backends.append({
+                backend: Dict[str, Any] = {
                     "hostname": daemon.hostname,
                     "ip": ip,
-                    "port": daemon.ports[0] if daemon.ports and len(daemon.ports) > 0 else None,
-                    "status": status
-                })
+                    "status": status,
+                }
+                backend.update(_backend_ports_from_daemon(daemon.ports))
+                backends.append(backend)
             except orchestrator.OrchestratorError:
                 log.warning(
                     "Failed to get info for NFS daemon"
@@ -865,13 +1066,30 @@ class NFSCluster:
         # Determine deployment type based on ingress configuration and actual daemon count
         deployment_type = "standalone"
         placement = None
+        enable_rdma = False
+        enable_nfsv3 = False
+        enable_nfs_metrics = False
         clients_per_pool = None
+        nfs_networks: List[str] = []
+        nfs_ip_addrs: Dict[str, str] = {}
 
-        # Use live describe_service output, not export matching, for the current cluster config.
+        nfs_port = None
+        monitoring_port = None
+        rdma_port = None
         nfs_spec = get_nfs_spec_for_cluster(self.mgr, cluster_id)
         if nfs_spec:
             placement = nfs_spec.placement
+            enable_rdma = bool(getattr(nfs_spec, 'enable_rdma', False))
+            enable_nfsv3 = bool(getattr(nfs_spec, 'enable_nfsv3', False))
+            enable_nfs_metrics = bool(getattr(nfs_spec, 'enable_nfs_metrics', False))
             clients_per_pool = getattr(nfs_spec, 'clients_per_pool', None)
+            nfs_networks = list(getattr(nfs_spec, 'networks', []) or [])
+            nfs_ip_addrs = dict(getattr(nfs_spec, 'ip_addrs', {}) or {})
+            # Service-spec ports are the configured values (updated immediately on
+            # edit). Per-daemon runtime ports remain on backend[] for colocation.
+            nfs_port = getattr(nfs_spec, 'port', None)
+            monitoring_port = getattr(nfs_spec, 'monitoring_port', None)
+            rdma_port = getattr(nfs_spec, 'rdma_port', None)
 
         # Read the live NFS service spec from the orchestrator to reflect the current cluster config.
         nfs_sc = self.mgr.describe_service(
@@ -895,21 +1113,44 @@ class NFSCluster:
             else:
                 deployment_type = "active-passive"
 
+        bind_addrs = [{'hostname': h, 'ip': ip} for h, ip in nfs_ip_addrs.items() if h and ip]
+
         # Build result dictionary
         r: Dict[str, Any] = {
             'deployment_type': deployment_type,
             'virtual_ip': virtual_ip,
             'backend': backends,
             'placement': placement.to_json() if placement else {},
+            'enable_nfsv3': enable_nfsv3,
+            'enable_rdma': enable_rdma,
+            'enable_nfs_metrics': enable_nfs_metrics,
         }
+
+        if nfs_networks:
+            r['networks'] = nfs_networks
+        if bind_addrs:
+            r['bind_addrs'] = bind_addrs
 
         # Add ingress configuration to result
         if ingress_mode:
             r['ingress_mode'] = ingress_mode.value
-        if ingress_port is not None:
+        if ingress_placement is not None:
+            r['ingress_placement'] = ingress_placement.to_json()
+        # Client-facing port for editors: HAProxy frontend, else NFS service-spec
+        # port (standalone / keepalive-only). Avoid daemon-only fallback when the
+        # spec is set but no daemon has started yet.
+        if (ingress_mode is not None
+                and ingress_mode != IngressType.keepalive_only
+                and ingress_port is not None):
             r['port'] = ingress_port
+        elif nfs_port is not None:
+            r['port'] = nfs_port
         if monitor_port is not None:
             r['monitor_port'] = monitor_port
+        if monitoring_port is not None:
+            r['monitoring_port'] = monitoring_port
+        if rdma_port is not None:
+            r['rdma_port'] = rdma_port
         if clients_per_pool is not None:
             r['clients_per_pool'] = clients_per_pool
 
@@ -926,10 +1167,21 @@ class NFSCluster:
             else:
                 cluster_ls = available_clusters(self.mgr)
 
-            for cluster_id in cluster_ls:
-                res = self._show_nfs_cluster_info(cluster_id)
-                if res:
-                    info_res[cluster_id] = res
+            for cid in cluster_ls:
+                try:
+                    res = self._show_nfs_cluster_info(cid)
+                    if res:
+                        info_res[cid] = res
+                except Exception as e:
+                    log.exception("Failed to show info for NFS cluster %s", cid)
+                    # Still surface the cluster in listings even if details fail
+                    info_res[cid] = {
+                        'deployment_type': 'standalone',
+                        'virtual_ip': None,
+                        'backend': [],
+                        'placement': {},
+                        'error': str(e),
+                    }
             return info_res
         except Exception as e:
             log.exception("Failed to show info for cluster")
@@ -1173,6 +1425,82 @@ class NFSCluster:
             return
         except Exception as e:
             log.exception(f"Setting NFS-Ganesha QOS IOPS control config failed for {cluster_id}")
+            raise ErrorResponse.wrap(e)
+
+    def apply_cluster_qos(self,
+                          cluster_id: str,
+                          qos_type: Optional[QOSType] = None,
+                          bw_obj: Optional[QOSBandwidthControl] = None,
+                          ops_obj: Optional[QOSOpsControl] = None,
+                          disable_bw: bool = False,
+                          disable_ops: bool = False) -> None:
+        """
+        Apply bandwidth and/or IOPS QoS together in a single config write and restart.
+
+        This avoids the inconsistent intermediate state that occurs when changing the
+        shared qos_type via separate bandwidth and IOPS enable calls.
+        """
+        try:
+            qos_obj = self.get_cluster_qos_config(cluster_id)
+            clust_qos_msg_interval = qos_obj.clust_qos_msg_interval if qos_obj else 0
+
+            final_bw = qos_obj.bw_obj if qos_obj else None
+            final_ops = qos_obj.ops_obj if qos_obj else None
+
+            if disable_bw:
+                final_bw = QOSBandwidthControl()
+            elif bw_obj is not None:
+                if not qos_type:
+                    raise Exception("qos_type is required when enabling bandwidth control")
+                bw_obj.qos_bandwidth_checks(qos_type)
+                final_bw = bw_obj
+
+            if disable_ops:
+                final_ops = QOSOpsControl()
+            elif ops_obj is not None:
+                if not qos_type:
+                    raise Exception("qos_type is required when enabling IOPS control")
+                ops_obj.qos_ops_checks(qos_type)
+                final_ops = ops_obj
+
+            bw_enabled = bool(final_bw and final_bw.enable_bw_ctrl)
+            ops_enabled = bool(final_ops and final_ops.enable_iops_ctrl)
+            enable_qos = bw_enabled or ops_enabled
+
+            if enable_qos:
+                if not qos_type and qos_obj:
+                    qos_type = qos_obj.qos_type
+                if not qos_type:
+                    raise Exception("qos_type is required when QoS remains enabled")
+            else:
+                qos_type = None
+
+            if qos_type is not None:
+                if final_bw is not None and final_bw.enable_bw_ctrl:
+                    final_bw.qos_bandwidth_checks(qos_type)
+                if final_ops is not None and final_ops.enable_iops_ctrl:
+                    final_ops.qos_ops_checks(qos_type)
+
+            self.update_cluster_qos(
+                cluster_id,
+                qos_obj,
+                enable_qos,
+                clust_qos_msg_interval,
+                qos_type=qos_type,
+                bw_obj=final_bw if final_bw is not None else QOSBandwidthControl(),
+                ops_obj=final_ops if final_ops is not None else QOSOpsControl(),
+            )
+            log.info(
+                "Cluster QoS applied atomically for %s "
+                "(bw=%s, ops=%s, qos_type=%s)",
+                cluster_id,
+                bw_enabled,
+                ops_enabled,
+                qos_type.name if qos_type else None,
+            )
+            return
+        except Exception as e:
+            log.exception(f"Applying NFS-Ganesha QoS config failed for {cluster_id}")
             raise ErrorResponse.wrap(e)
 
     def disable_cluster_qos_ops(self, cluster_id: str) -> None:

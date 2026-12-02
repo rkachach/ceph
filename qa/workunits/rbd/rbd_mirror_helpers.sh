@@ -185,8 +185,12 @@ run_cmd_internal() {
     set -e
 
     if [ -n "${RBD_MIRROR_SHOW_CLI_CMD}" ]; then
-        cat "$CMD_STDOUT"
-        cat "$CMD_STDERR" 1>&2
+        # CLI output is diagnostic only. Large commands (for example, listing
+        # objects after testing a multi-GiB image) can fill a non-blocking log
+        # consumer and make cat fail with EAGAIN. Do not fail the test because
+        # its diagnostic stream could not accept all output.
+        cat "$CMD_STDOUT" || :
+        cat "$CMD_STDERR" 1>&2 || :
     fi
 
     if [ -n "${RBD_MIRROR_SAVE_CLI_OUTPUT}" ]; then 
@@ -573,6 +577,7 @@ start_mirror()
 {
     local cluster=$1
     local instance
+    local rbd_mirror_bin=rbd-mirror
 
     set_cluster_instance "${cluster}" cluster instance
 
@@ -580,7 +585,11 @@ start_mirror()
     local log=${TEMPDIR}/rbd-mirror-${cluster}-${instance}.out
     ulimit -c unlimited
 
-    rbd-mirror \
+    if [ -x "${CEPH_BIN}/rbd-mirror" ]; then
+        rbd_mirror_bin=${CEPH_BIN}/rbd-mirror
+    fi
+
+    "${rbd_mirror_bin}" \
         --cluster ${cluster} \
         --id ${MIRROR_USER_ID_PREFIX}${instance} \
         --rbd-mirror-delete-retry-interval=5 \
@@ -1013,6 +1022,17 @@ get_newest_mirror_snapshot_id_on_primary()
 
 test_snap_present()
 {
+    local cluster=$1
+    local image_spec=$2
+    local snap_id=$3
+    local expected_snap_count=$4
+
+    run_cmd "rbd --cluster ${cluster} snap list -a ${image_spec} --format xml --pretty-format"
+    test "${expected_snap_count}" = "$(xmlstarlet sel -t -v "count(//snapshot[id='${snap_id}'])" < "$CMD_STDOUT")" || { fail; return 1; }
+}
+
+test_secondary_snap_present()
+{
     local secondary_cluster=$1
     local image_spec=$2
     local snap_id=$3
@@ -1043,7 +1063,7 @@ wait_for_test_snap_present()
 
     for s in 0.1 1 2 4 8 8 8 8 8 8 8 8 16 16 32 32; do
         sleep ${s}
-        test_snap_present "${secondary_cluster}" "${image_spec}" "${snap_id}" "${test_snap_count}" && return 0
+        test_secondary_snap_present "${secondary_cluster}" "${image_spec}" "${snap_id}" "${test_snap_count}" && return 0
     done
 
     fail "wait for count of snaps with id ${snap_id} to be ${test_snap_count} failed on ${secondary_cluster}"
@@ -1818,6 +1838,16 @@ count_mirror_snaps()
         grep -c -F " mirror ("
 }
 
+count_mirror_group_snaps()
+{
+    local cluster=$1
+    local group_spec=$2
+    local -n _count=$3
+
+    run_cmd "rbd --cluster ${cluster} group snap ls ${group_spec} --format xml --pretty-format"
+    _count=$(xmlstarlet sel -t -v 'count(/group_snaps/group_snap[namespace/type="mirror"])' < "$CMD_STDOUT")
+}
+
 get_snaps_json()
 {
     local cluster=$1
@@ -1896,6 +1926,23 @@ compare_images()
     fi
     rm -f ${rmt_export} ${loc_export}
     return ${ret}
+}
+
+compare_images_by_checksum()
+{
+    local local_cluster=$1
+    local cluster=$2
+    local local_pool=$3
+    local remote_pool=$4
+    local image=$5
+    local rmt_checksum loc_checksum
+
+    # Avoid materializing two copies of large images in TEMPDIR. This test can
+    # otherwise exceed the tmpfs quota even when both RBD images are healthy.
+    rmt_checksum=$(set -o pipefail; rbd --cluster ${cluster} export --no-progress ${remote_pool}/${image} - | sha256sum) || return 1
+    loc_checksum=$(set -o pipefail; rbd --cluster ${local_cluster} export --no-progress ${local_pool}/${image} - | sha256sum) || return 1
+
+    test "${rmt_checksum}" = "${loc_checksum}"
 }
 
 wait_for_image_snapshot_with_group_snap_info() {
@@ -2425,6 +2472,29 @@ group_image_add()
     run_cmd "rbd --cluster ${cluster} group image add ${group_spec} ${image_spec}"
 }
 
+wait_for_group_image_add()
+{
+    local cluster=$1
+    local group_spec=$2
+    local image_spec=$3
+    local delay
+
+    for delay in 0.1 0.2 0.4 0.8 1 1 2 2 4 4 8 8 16 16 32 32; do
+        if try_cmd "rbd --cluster ${cluster} group image add ${group_spec} ${image_spec}"; then
+            return 0
+        fi
+        if ! grep -q "cannot attach image with existing mirror group snapshots from another group" "${CMD_STDERR}"; then
+            cat "${CMD_STDERR}" >&2
+            fail "unexpected failure attaching ${image_spec} to ${group_spec}"
+            return 1
+        fi
+        sleep "${delay}"
+    done
+
+    fail "group snapshots still prevent attaching ${image_spec} to ${group_spec}"
+    return 1
+}
+
 group_images_add()
 {
     local cluster=$1
@@ -2596,6 +2666,17 @@ get_pool_count()
     fi
 }
 
+get_remote_peer_uuid()
+{
+    local local_cluster=$1
+    local pool_name=$2
+    local remote_cluster=$3
+    local -n peer_uuid=$4
+
+    peer_uuid=$(rbd mirror pool info --cluster ${local_cluster} --pool ${pool_name} --format xml | \
+        xmlstarlet sel -t -v "//peers/peer[site_name='${remote_cluster}']/uuid")
+}
+
 get_pool_obj_count()
 {
     local cluster=$1
@@ -2631,6 +2712,86 @@ get_images_from_group_snap_info()
     _images="$(xmlstarlet sel -t -m "//group_snapshot/images/image" -v "pool_name" -o "/" -v "namespace" -o "/" -v "image_name" -o " " < "$CMD_STDOUT" |  sed s/"\/\/"/"\/"/g )"
 }
 
+wait_for_group_snapshot_peer_uuid_removed()
+{
+    local cluster=$1
+    local group_spec=$2
+    local group_snap_id=$3
+    local mirror_peer_uuid=$4
+
+    test_group_snap_present "${cluster}" "${group_spec}" "${group_snap_id}" 1
+    # Verify the group snapshot mirror_peer_uuids list does not contain mirror_peer_uuid.
+    for s in 0.1 0.2 0.4 0.8 1 1 2 2 2 4 4 4 8 8 16; do
+        run_cmd "rbd --cluster=${cluster} group snap ls --format xml --pretty-format ${group_spec}"
+
+        local mirror_peer_uuids
+        # get multiple UUID's in multiple lines
+        mirror_peer_uuids=$(xmlstarlet sel -t -m "//group_snap[id='${group_snap_id}']/namespace/mirror_peer_uuids/peer_uuid" -v . -n < "$CMD_STDOUT" || true)
+
+        if ! grep -Fxq "${mirror_peer_uuid}" <<< "${mirror_peer_uuids}"; then
+            return 0
+        fi
+
+        sleep "${s}"
+    done
+    return 1
+}
+
+test_group_image_snapshots_peer_uuid_removed()
+{
+    local cluster=$1
+    local group_spec=$2
+    local group_snap_id=$3
+    local mirror_peer_uuid=$4
+
+    local group_snap_name
+    get_group_snap_name "${cluster}" "${group_spec}" "${group_snap_id}" group_snap_name
+    # Verify all image snapshots do not contain the mirror_peer_uuid.
+    local images
+    get_images_from_group_snap_info "${cluster}" "${group_spec}@${group_snap_name}" images
+
+    local image_spec
+    for image_spec in ${images}; do
+        local snap_id
+        get_image_snap_id_from_group_snap_info "${cluster}" "${group_spec}@${group_snap_name}" "${image_spec}" snap_id
+        test_snap_present "${cluster}" "${image_spec}" "${snap_id}" 1
+        run_cmd "rbd --cluster=${cluster} snap ls --all --format xml --pretty-format ${image_spec}"
+
+        local mirror_peer_uuids
+        # get multiple UUID's in multiple lines
+        mirror_peer_uuids=$(xmlstarlet sel -t -m "//snapshot[id='${snap_id}']/namespace/mirror_peer_uuids/peer_uuid" -v . -n < "$CMD_STDOUT" || true)
+
+        if grep -Fxq "${mirror_peer_uuid}" <<< "${mirror_peer_uuids}"; then
+            echo "mirror_peer_uuid ${mirror_peer_uuid} still present in ${image_spec} snapshot ${snap_id}"
+            return 1
+        fi
+    done
+
+    return 0
+}
+
+assert_image_snap_present_in_group_snap()
+{
+    local cluster=$1
+    local pool=$2
+    local group=$3
+    local image=$4
+    local group_snap_id=$5
+
+    local group_snap_name
+    get_group_snap_name "${cluster}" "${pool}/${group}" "${group_snap_id}" group_snap_name
+
+    local snap_id
+    get_image_snap_id_from_group_snap_info "${cluster}" "${pool}/${group}@${group_snap_name}" "${pool}/${image}" snap_id
+
+    if [ -z "${snap_id}" ]; then
+        echo "image ${image} has no snapshot associated with group snap ID ${group_snap_id}"
+        return 1
+    fi
+
+    test_snap_present "${cluster}" "${pool}/${image}" "${snap_id}" 1
+}
+
 get_image_snap_complete()
 {
     local cluster=$1
@@ -2650,6 +2811,24 @@ check_group_snap_doesnt_exist()
 
     get_group_snap_count "${cluster}" "${group_spec}" "${snap}" count
     test 0 = "${count}" || { fail "snap count = ${count}"; return 1; }
+}
+
+wait_for_group_snap_doesnt_exist()
+{
+    local cluster=$1
+    local group_spec=$2
+    local snap=$3
+    local count
+    local s
+
+    for s in 0.1 1 2 4 8 8 8 8 8 8 8 8 16 16 32 32; do
+        sleep ${s}
+        get_group_snap_count "${cluster}" "${group_spec}" "${snap}" count
+        test 0 = "${count}" && return 0
+    done
+
+    fail "wait for group snap ${snap} to be removed failed on ${cluster}"
+    return 1
 }
 
 check_group_snap_exists()
@@ -2874,6 +3053,48 @@ wait_for_group_snap_not_present()
     wait_for_test_group_snap_present "${cluster}" "${group_spec}" "${group_snap_id}" 0
 }
 
+# count the group snapshots with the given mirror state
+# allowed mirror_state: "primary", "non-primary" or "demoted"
+get_group_snap_mirror_state_count()
+{
+    local cluster=$1
+    local group_spec=$2
+    local mirror_state=$3
+    local -n _group_snap_count=$4
+
+    run_cmd "rbd --cluster ${cluster} group snap list ${group_spec} --format xml --pretty-format"
+    _group_snap_count="$(xmlstarlet sel -t -v "count(//group_snaps/group_snap[namespace/state='${mirror_state}'])" < "$CMD_STDOUT")"
+}
+
+test_group_snap_mirror_state_count()
+{
+    local cluster=$1
+    local group_spec=$2
+    local mirror_state=$3
+    local expected_snap_count=$4
+    local current_snap_count
+
+    get_group_snap_mirror_state_count "${cluster}" "${group_spec}" "${mirror_state}" current_snap_count
+    test "${expected_snap_count}" = "${current_snap_count}" || { fail; return 1; }
+}
+
+wait_for_group_snap_mirror_state_count()
+{
+    local cluster=$1
+    local group_spec=$2
+    local mirror_state=$3
+    local expected_snap_count=$4
+    local s
+
+    for s in 0.1 1 2 4 8 8 8 8 8 8 8 8 16 16 32 32; do
+        sleep ${s}
+        test_group_snap_mirror_state_count "${cluster}" "${group_spec}" "${mirror_state}" "${expected_snap_count}" && return 0
+    done
+
+    fail "wait for count of ${mirror_state} group snaps to be ${expected_snap_count} failed on ${cluster}"
+    return 1
+}
+
 test_group_snap_sync_state()
 {
     local cluster=$1
@@ -2979,6 +3200,32 @@ wait_for_group_snap_sync_complete()
     local group_snap_id=$3
 
     wait_for_test_group_snap_sync_complete "${cluster}" "${group_spec}" "${group_snap_id}"
+}
+
+test_latest_group_snap_complete()
+{
+    local cluster=$1
+    local group_spec=$2
+    local complete
+
+    run_cmd "rbd --cluster ${cluster} group snap list ${group_spec} --format xml --pretty-format"
+    complete=$(xmlstarlet sel -t -v "(//group_snaps/group_snap/namespace/complete)[last()]" < "$CMD_STDOUT")
+    test "${complete}" = "true" || { fail; return 1; }
+}
+
+wait_for_latest_group_snap_complete()
+{
+    local cluster=$1
+    local group_spec=$2
+    local s
+
+    for s in 0.1 1 2 4 8 8 8 8 8 8 8 8 16 16 32 32 32 32 64 64; do
+        sleep ${s}
+        test_latest_group_snap_complete "${cluster}" "${group_spec}" && return 0
+    done
+
+    fail "wait for latest group snap of ${group_spec} to complete failed on ${cluster}"
+    return 1
 }
 
 test_group_replay_state()
@@ -3181,6 +3428,12 @@ test_images_in_latest_synced_group()
     test_group_synced_image_status "${cluster}" "${group_spec}" "${group_snap_id}" "${expected_synced_image_count}"
 }
 
+# Test sequence:
+# 1. Query a group status with expected state, member count, and optional
+#   description.
+# 2. Compare the returned fields and handle a temporarily unavailable status.
+# Expected: Only matching status succeeds; missing or mismatched status lets
+#   the outer wait retry.
 test_group_status_in_pool_dir()
 {
     local cluster=$1
@@ -3190,10 +3443,16 @@ test_group_status_in_pool_dir()
     local description_pattern=$5
     local current_state=stopped
 
-    run_admin_cmd "rbd --cluster ${cluster} mirror group status ${group_spec} --format xml --pretty-format" || { fail; return 1; }
+    # The group can transiently be in CREATING while ownership is handed
+    # between daemon replayers. Let the enclosing wait loop retry the query.
+    try_admin_cmd "rbd --cluster ${cluster} mirror group status ${group_spec} --format xml --pretty-format" || { fail; return 1; }
 
     test -n "${state_pattern}" && { test "${state_pattern}" = $(xmlstarlet sel -t -v "//group/state" < "${CMD_STDOUT}" ) || { fail; return 1; } }
-    test -n "${description_pattern}" && { test "${description_pattern}" = "$(xmlstarlet sel -t -v "//group/description" "${CMD_STDOUT}" )" || { fail; return 1; } }
+    if [ -n "${description_pattern}" ]; then
+        local description
+        description=$(xmlstarlet sel -t -v "//group/description" "${CMD_STDOUT}")
+        [[ "${description}" == *"${description_pattern}"* ]] || { fail; return 1; }
+    fi
 
     if echo ${state_pattern} | grep '^up+' >/dev/null; then
         xmlstarlet sel -Q -t -v "//group/daemon_service/daemon_id[contains(text(), ${MIRROR_USER_ID_PREFIX})]" "${CMD_STDOUT}" || { fail; return 1; }

@@ -1,10 +1,12 @@
 # -*- coding: utf-8 -*-
 # pylint: disable=too-many-lines
+import errno
 from copy import deepcopy
 from unittest.mock import Mock, patch
 from urllib.parse import urlencode
 
 from nfs.export import AppliedExportResults
+from object_format import ErrorResponse
 
 from .. import mgr
 from ..controllers._version import APIVersion
@@ -276,3 +278,156 @@ class NFSGaneshaUiControllerTest(ControllerTestCase):
         self._get('/ui-api/nfs-ganesha/status')
         self.assertStatus(200)
         self.assertJsonBody({'available': False, 'message': 'Test'})
+
+
+class NFSGaneshaClusterCRUDTest(ControllerTestCase):
+    _cluster_info = {
+        'mycluster': {
+            'virtual_ip': None,
+            'backend': [{'hostname': 'host1', 'ip': '10.0.0.1', 'port': 2049, 'status': 'running'}],
+            'placement': {'count': 1},
+            'enable_nfsv3': False,
+            'enable_rdma': False,
+            'deployment_type': 'standalone',
+            'ingress_mode': None,
+            'port': None,
+            'monitor_port': None
+        }
+    }
+
+    @classmethod
+    def tearDownClass(cls):
+        super().tearDownClass()
+        NotificationQueue.stop()
+
+    @classmethod
+    def setup_server(cls):
+        NotificationQueue.start_queue()
+        TaskManager.init()
+        cls.setup_controllers([NFSGaneshaCluster])
+
+    @patch('dashboard.controllers.nfs.mgr.remote')
+    def test_list_clusters_with_info(self, mock_remote):
+        cluster_data = {'nfs-01': {'deployment_type': 'standalone', 'backend': [], 'placement': {}}}
+
+        def remote_side_effect(_module, method, *_args, **_kwargs):
+            if method == 'cluster_info':
+                return cluster_data
+            if method == 'cluster_ls':
+                return list(cluster_data.keys())
+            return None
+
+        mock_remote.side_effect = remote_side_effect
+        self._get('/api/nfs-ganesha/cluster?info=true',
+                  version=APIVersion.EXPERIMENTAL)
+        self.assertStatus(200)
+        body = self.json_body()
+        self.assertEqual(len(body), 1)
+        self.assertEqual(body[0]['name'], 'nfs-01')
+        self.assertEqual(body[0]['deployment_type'], 'standalone')
+
+    @patch('dashboard.controllers.nfs.mgr.remote')
+    def test_list_clusters_without_info(self, mock_remote):
+        mock_remote.return_value = ['nfs-01', 'nfs-02']
+        self._get('/api/nfs-ganesha/cluster',
+                  version=APIVersion.EXPERIMENTAL)
+        self.assertStatus(200)
+        self.assertJsonBody(['nfs-01', 'nfs-02'])
+
+    def test_get_cluster(self):
+        mgr.remote = Mock(return_value={
+            'nfs-01': {'deployment_type': 'standalone', 'backend': [], 'placement': {}}
+        })
+        self._get('/api/nfs-ganesha/cluster/nfs-01',
+                  version=APIVersion.EXPERIMENTAL)
+        self.assertStatus(200)
+        body = self.json_body()
+        self.assertEqual(body['name'], 'nfs-01')
+        mgr.remote.assert_called_once_with('nfs', 'cluster_info', 'nfs-01')
+
+    def test_get_cluster_not_found(self):
+        mgr.remote = Mock(side_effect=ErrorResponse(
+            'cluster does not exist', -errno.ENOENT))
+        self._get('/api/nfs-ganesha/cluster/missing',
+                  version=APIVersion.EXPERIMENTAL)
+        self.assertStatus(200)
+        self.assertJsonBody(None)
+
+    def test_delete_cluster_cli_failure_propagates(self):
+        """CLI-style (retval, body, status) failure during delete must raise NFSException."""
+        mgr.remote = Mock(return_value=(-1, '', 'Cluster not found'))
+        self._delete('/api/nfs-ganesha/cluster/myc',
+                     version=APIVersion(1, 0))
+        self.assertStatus(400)
+
+    @patch('dashboard.controllers.nfs.mgr.remote')
+    def test_set_cluster(self, mock_remote):
+        mock_remote.return_value = None
+        self._put('/api/nfs-ganesha/cluster/nfs-01',
+                  {'port': 2049, 'monitoring_port': 9587,
+                   'placement': {'count': 2, 'hosts': ['node1', 'node2']}},
+                  version=APIVersion(1, 0))
+        self.assertStatus(200)
+        mock_remote.assert_called_once()
+        call_args = mock_remote.call_args
+        self.assertEqual(call_args[0][1], 'cluster_update')
+        self.assertEqual(call_args[1]['cluster_id'], 'nfs-01')
+        self.assertEqual(call_args[1]['monitoring_port'], 9587)
+        # Dashboard passes JSON forms through; nfs.cluster_update normalises.
+        self.assertEqual(call_args[1]['placement'],
+                         {'count': 2, 'hosts': ['node1', 'node2']})
+        # Omitted optional flags must stay None so partial updates do not
+        # clear RDMA / NFSv3 / ingress on the NFS module.
+        self.assertIsNone(call_args[1]['enable_rdma'])
+        self.assertIsNone(call_args[1]['enable_nfsv3'])
+        self.assertIsNone(call_args[1]['ingress'])
+        self.assertIsNone(call_args[1]['virtual_ip'])
+
+    @patch('dashboard.controllers.nfs.mgr.remote')
+    def test_set_cluster_orchestrator_error(self, mock_remote):
+        mock_remote.side_effect = RuntimeError(
+            "Remote method threw exception: Traceback (most recent call last):\n"
+            "  File \"/usr/share/ceph/mgr/nfs/module.py\", line 401, in cluster_update\n"
+            "    return self.nfs._call_orch_apply_nfs(\n"
+            "orchestrator._interface.OrchestratorValidationError: Cannot place "
+            "<NFSServiceSpec for service_name=nfs.cluster-1> on test: Unknown hosts\n"
+        )
+        self._put('/api/nfs-ganesha/cluster/cluster-1',
+                  {'placement': {'count': 2, 'host_pattern': 'test'}},
+                  version=APIVersion(1, 0))
+        self.assertStatus(400)
+        body = self.json_body()
+        self.assertEqual(body['component'], 'nfs')
+        self.assertIn('Cannot place', body['detail'])
+    def test_get_cluster_qos(self):
+        mgr.remote = Mock(return_value={
+            'enable_qos': False,
+            'enable_bw_control': False,
+            'enable_iops_control': False,
+            'combined_rw_bw_control': False,
+        })
+
+        self._get('/api/nfs-ganesha/cluster/qos/test1')
+        self.assertStatus(200)
+        mgr.remote.assert_called_with('nfs', 'get_cluster_qos', 'test1', True)
+
+    def test_apply_cluster_qos(self):
+        mgr.remote = Mock(return_value=None)
+
+        self._request('/api/nfs-ganesha/cluster/qos', 'PATCH', {
+            'cluster_id': 'test1',
+            'qos_type': 'PerShare',
+            'enable_bw': True,
+            'enable_ops': True,
+            'max_export_write_bw': 1024,
+            'max_export_read_bw': 2048,
+            'max_export_iops': 100,
+        })
+        self.assertStatus(200)
+        mgr.remote.assert_called_with(
+            'nfs', 'apply_cluster_qos', 'test1', 'PerShare',
+            True, True, False, False, False,
+            max_export_write_bw='1024',
+            max_export_read_bw='2048',
+            max_export_iops=100,
+        )

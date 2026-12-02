@@ -306,6 +306,8 @@ int MonClient::ping_monitor(const string &mon_id, string *result_reply)
 
   con->mark_down();
   pinger->mc.reset();
+  // ~AsyncConnection uses its messenger, so drop ours before deleting it
+  con.reset();
   smsgr->shutdown();
   smsgr->wait();
   delete smsgr;
@@ -804,6 +806,10 @@ void MonClient::_send_mon_message(MessageRef m)
 void MonClient::_reopen_session(int rank)
 {
   ceph_assert(ceph_mutex_is_locked(monc_lock));
+  if (stopping) {
+    ldout(cct, 5) << __func__ << " dropping because stopping" << dendl;
+    return;
+  }
   ldout(cct, 10) << __func__ << " rank " << rank << dendl;
 
   active_con.reset();

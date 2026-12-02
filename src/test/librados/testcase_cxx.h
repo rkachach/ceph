@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <cstdlib>
 #include <string_view>
 
 #include "gtest/gtest.h"
@@ -94,7 +95,9 @@ protected:
   void ensure_log_committed(const char* oid, uint64_t offset, uint64_t length);
 
   template<typename... Args>
-  ::testing::AssertionResult AssertOperateSplitOp(int split_ios, int rc, Args... args)
+  ::testing::AssertionResult AssertOperateSplitOp(int split_ios, int rc,
+                                                  bool relax_split_check,
+                                                  Args... args)
   {
     auto split_op_stat =  "objecter.split_op_reads"sv;
     auto op_reply_stat =  "objecter.op_reply"sv;
@@ -106,6 +109,13 @@ protected:
     if (ret != rc) {
       return ::testing::AssertionFailure()
              << "ioctx.operate() Incorrect rc " << rc << " != " << ret;
+    }
+
+    // When external error injection is active, split-op counter deltas are
+    // non-deterministic (OSD retries skew the counts). Skip counter checks
+    // for AssertOperateWithSplitOp callers.
+    if (relax_split_check && std::getenv("CEPH_TEST_EXTERNAL_ERROR_INJECT")) {
+      return ::testing::AssertionSuccess();
     }
 
     int64_t actual_count = get_perf_counter_by_path(split_op_stat) - before_count;
@@ -136,15 +146,15 @@ protected:
 
   template<typename... Args>
   ::testing::AssertionResult AssertOperateWithSplitOp(int rc, Args... args) {
-    return AssertOperateSplitOp(1, rc, std::forward<Args>(args)...);
+    return AssertOperateSplitOp(1, rc, true, std::forward<Args>(args)...);
   }
   template<typename... Args>
   ::testing::AssertionResult AssertOperateWithSplitOp(int rc, int split_ios, Args... args) {
-    return AssertOperateSplitOp(split_ios, rc, std::forward<Args>(args)...);
+    return AssertOperateSplitOp(split_ios, rc, true, std::forward<Args>(args)...);
   }
   template<typename... Args>
   ::testing::AssertionResult AssertOperateWithoutSplitOp(int rc, Args... args) {
-    return AssertOperateSplitOp(0, rc, std::forward<Args>(args)...);
+    return AssertOperateSplitOp(0, rc, false, std::forward<Args>(args)...);
   }
 };
 
@@ -185,6 +195,16 @@ protected:
   std::string nspace;
 };
 
+// The CRUSH zones that a pool over zones created from the defaults uses: the
+// bucket type that osd_pool_default_zone_failure_domain names, the buckets of
+// that type, and the one that holds each OSD
+struct ZoneTopology {
+  std::string type;
+  std::vector<std::string> zones;
+  std::map<int, std::string> osd_zone;
+};
+ZoneTopology get_zone_topology(librados::Rados &cluster);
+
 class RadosTestECPP : public RadosTestPPBase,
                       public ::testing::TestWithParam<std::tuple<bool, bool>> {
   bool ec_overwrites_set = false;
@@ -195,15 +215,28 @@ protected:
   static void SetUpTestCase();
   static void TearDownTestCase();
   void set_allow_ec_overwrites();
+  uint64_t get_ec_stripe_unit();
   static std::string pool_name_default;
   static std::string pool_name_fast;
+  static std::string pool_name_stretch;
+
+  // Inject/clear an EIO read error on every shard of objname.
   void inject_ec_read_error(const std::string &objname);
   void clear_ec_read_error(const std::string &objname);
+
+  // Inject/clear an EIO read error on a specific shard of objname.
+  void inject_ec_read_error_on_shard(const std::string &objname, shard_id_t shard);
+  void clear_ec_read_error_on_shard(const std::string &objname, shard_id_t shard);
+
   void inject_ec_write_error(const std::string &objname, int error_type, shard_id_t shard);
   void inject_ec_write_error_all_osds(const std::string &objname, int error_type);
   void clear_ec_write_error(const std::string &objname, int error_type, shard_id_t shard);
   void clear_ec_write_error_all_osds(const std::string &objname, int error_type);
   void wait_for_stable_acting_set(const std::string &objname);
+
+  // Whether the CRUSH map has two zones (get_zone_topology()).
+  // Checked once in SetUpTestCase() to decide whether to create the stretch pool.
+  static bool has_two_zone_topology();
 
   std::string pool_name;
   void SetUp() override;
@@ -212,6 +245,9 @@ protected:
   std::string nspace;
   uint64_t alignment = 0;
   bool fast_ec = false;
+  int ec_k = -1;
+  int ec_m = -1;
+  int ec_num_zones = -1;
 };
 
 class RadosTestECOptimisedPP : public RadosTestPP {

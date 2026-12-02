@@ -1527,7 +1527,6 @@ def deploy_daemon(
     # new daemon based on the existence and state of the daemon for that rank.
     # On REDEPLOY, start the daemon normally.
     start_daemon = daemon_type != 'nfs' or deployment_type == DeploymentType.REDEPLOY
-            
 
     # only write out unit files and start daemon
     # with systemd if this is not a reconfig
@@ -4472,11 +4471,24 @@ def command_unit_install(ctx: CephadmContext) -> int:
 
 @infer_fsid
 def command_unit(ctx: CephadmContext) -> int:
-    ident = identify(ctx)
-    unit_name = lookup_unit_name_by_daemon_name(
-        ctx, ident.fsid, ident.daemon_name
-    )
-    command = ['systemctl', ctx.command, unit_name]
+    unit_names = []
+    if getattr(ctx, 'names', None):
+        if not ctx.fsid:
+            raise Error('must pass --fsid to specify cluster')
+        for name in ctx.names:
+            ident = DaemonIdentity.from_name(ctx.fsid, name)
+            unit_name = lookup_unit_name_by_daemon_name(
+                ctx, ident.fsid, ident.daemon_name
+            )
+            unit_names.append(unit_name)
+    else:
+        ident = identify(ctx)
+        unit_name = lookup_unit_name_by_daemon_name(
+            ctx, ident.fsid, ident.daemon_name
+        )
+        unit_names.append(unit_name)
+
+    command = ['systemctl', ctx.command] + unit_names
     if ctx.dry_run:
         print(' '.join(shlex.quote(arg) for arg in command))
         return 0
@@ -6242,13 +6254,19 @@ def _add_deploy_parser_args(
     )
 
 
-def _name_opts(parser: argparse.ArgumentParser) -> None:
+def _name_opts(parser: argparse.ArgumentParser, allow_multiple: bool = False) -> None:
     ng = parser.add_mutually_exclusive_group(required=True)
     ng.add_argument(
         '--name',
         '-n',
         help='daemon name (type.id)',
     )
+    if allow_multiple:
+        ng.add_argument(
+            '--names',
+            nargs='+',
+            help='multiple daemon names (type.id)',
+        )
     ng.add_argument(
         '--infer-name',
         '-i',
@@ -6624,7 +6642,7 @@ def _get_parser():
         '--dry-run',
         action='store_true',
         help='print, but do not execute, the unit command')
-    _name_opts(parser_unit)
+    _name_opts(parser_unit, allow_multiple=True)
 
     parser_unit_install = subparsers.add_parser(
         'unit-install', help="Install the daemon's systemd unit")

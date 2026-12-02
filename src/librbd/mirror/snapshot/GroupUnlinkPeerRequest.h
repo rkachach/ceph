@@ -59,6 +59,7 @@ private:
   CephContext *m_cct;
 
   std::vector<cls::rbd::GroupSnapshot> m_group_snaps;
+  cls::rbd::GroupSnapshot m_group_snap;
   std::map<std::string, ImageCtx *> m_image_ctx_map;
   std::string m_group_snap_id;
 
@@ -70,12 +71,20 @@ private:
   void process_snapshot(cls::rbd::GroupSnapshot group_snap,
                         std::string mirror_peer_uuid);
 
-  void remove_peer_uuid(cls::rbd::GroupSnapshot group_snap,
-                        std::string mirror_peer_uuid);
-  void handle_remove_peer_uuid(int r, cls::rbd::GroupSnapshot group_snap);
+  void remove_peer_uuid_from_group_snap(cls::rbd::GroupSnapshot group_snap,
+                                        std::string mirror_peer_uuid);
+  void remove_peer_uuid_from_image_snaps(cls::rbd::GroupSnapshot group_snap,
+                                         std::string mirror_peer_uuid);
+  void handle_remove_peer_uuid_from_image_snaps(int r,
+    cls::rbd::GroupSnapshot group_snap, std::string mirror_peer_uuid);
+  void update_peer_uuids_on_group_snap(cls::rbd::GroupSnapshot group_snap,
+                                       std::string mirror_peer_uuid);
+  void handle_update_peer_uuids_on_group_snap(
+      int r, cls::rbd::GroupSnapshot group_snap);
 
   void remove_group_snapshot(cls::rbd::GroupSnapshot group_snap);
   void handle_remove_group_snapshot(int r);
+  void handle_remove_complete_group_snapshot(int r);
 
   void remove_snap_metadata();
   void handle_remove_snap_metadata(int r);

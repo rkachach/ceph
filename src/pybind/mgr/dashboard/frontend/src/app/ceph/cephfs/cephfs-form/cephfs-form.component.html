@@ -23,8 +23,8 @@
                 type="info"
                 spacingClass="mb-2"
                 i18n
-                >Orchestrator is not configured. Deploy MDS daemons manually after creating the
-                volume.</cd-alert-panel
+                >Orchestrator is not configured. Deploy MDS service instances manually after
+                creating the volume.</cd-alert-panel
               >
             }
           }
@@ -272,6 +272,7 @@
             @if (form.controls.placement.value === 'label' && !editing) {
               <div class="form-item">
                 <cds-combo-box
+                  cdComboBoxSearchReset
                   type="multi"
                   selectionFeedback="top-after-reopen"
                   label="Label"
@@ -308,6 +309,7 @@
             @if (form.controls.placement.value === 'hosts' && !editing) {
               <div class="form-item">
                 <cds-combo-box
+                  cdComboBoxSearchReset
                   type="multi"
                   selectionFeedback="top-after-reopen"
                   label="Hosts"

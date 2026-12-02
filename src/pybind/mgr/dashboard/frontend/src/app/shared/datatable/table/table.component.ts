@@ -135,6 +135,18 @@ export class TableComponent implements AfterViewInit, OnInit, OnChanges, OnDestr
   // Display search field inside tool header?
   @Input()
   searchField? = true;
+  // Display the column visibility toggle button in the toolbar?
+  @Input()
+  showColumnToggle? = true;
+  // Placeholder text shown inside the Carbon toolbar search field.
+  @Input()
+  searchPlaceholder = $localize`Search`;
+  // Accessible label for the Carbon toolbar search field.
+  @Input()
+  searchLabel = $localize`Search`;
+  // ARIA label for the Carbon toolbar search field.
+  @Input()
+  searchAriaLabel = $localize`Search`;
   // Display the table header?
   @Input()
   header? = true;
@@ -243,6 +255,18 @@ export class TableComponent implements AfterViewInit, OnInit, OnChanges, OnDestr
   @Input()
   emptyStateMessage: string = $localize`There are currently no records to display.`;
   /**
+   * Title to be displayed when a search term yields no matching rows.
+   * Falls back to emptyStateTitle when unset.
+   */
+  @Input()
+  searchEmptyStateTitle?: string;
+  /**
+   * Helper text to be displayed when a search term yields no matching rows.
+   * Falls back to emptyStateMessage when unset.
+   */
+  @Input()
+  searchEmptyStateMessage?: string;
+  /**
    * Illustration image to be displayed when there is no data
    */
   @Input()
@@ -294,6 +318,13 @@ export class TableComponent implements AfterViewInit, OnInit, OnChanges, OnDestr
 
   @Output()
   isCellEditingEvent = new EventEmitter<boolean>();
+
+  /**
+   * Emits the changed column whenever the user shows/hides a column through
+   * the column selector in the table toolbar.
+   */
+  @Output()
+  columnVisibilityChange = new EventEmitter<CdTableColumn>();
 
   /**
    * Use this variable to access the selected row(s).
@@ -395,6 +426,18 @@ export class TableComponent implements AfterViewInit, OnInit, OnChanges, OnDestr
     [key: string]: TemplateRef<any>;
   } = {};
   search = '';
+
+  get displayedEmptyStateTitle(): string {
+    return this.search && this.searchEmptyStateTitle
+      ? this.searchEmptyStateTitle
+      : this.emptyStateTitle;
+  }
+
+  get displayedEmptyStateMessage(): string {
+    return this.search && this.searchEmptyStateMessage
+      ? this.searchEmptyStateMessage
+      : this.emptyStateMessage;
+  }
 
   set rows(value: any[]) {
     this._rows = value;
@@ -994,6 +1037,7 @@ export class TableComponent implements AfterViewInit, OnInit, OnChanges, OnDestr
         // to the correct state.
         this.useData();
       });
+      context.visibleColumns = (this.visibleColumns ?? []).map((c) => c.prop);
       context.pageInfo.offset = this.userConfig.offset;
       context.pageInfo.limit = this.userConfig.limit;
       if (this.serverSide) context.search = this.search;
@@ -1235,6 +1279,7 @@ export class TableComponent implements AfterViewInit, OnInit, OnChanges, OnDestr
     }
     _.find(this.localColumns, (c: CdTableColumn) => c.prop === prop).isHidden = hide;
     this.updateColumns();
+    this.columnVisibilityChange.emit(column);
   }
 
   updateColumns() {
@@ -1403,24 +1448,40 @@ export class TableComponent implements AfterViewInit, OnInit, OnChanges, OnDestr
             return false;
           }
 
-          if (_.isArray(cellValue)) {
-            cellValue = cellValue.join(' ');
-          } else if (_.isNumber(cellValue) || _.isBoolean(cellValue)) {
-            cellValue = cellValue.toString();
-          }
-
-          if (_.isObjectLike(cellValue)) {
-            if (this.searchableObjects) {
-              cellValue = JSON.stringify(cellValue);
-            } else {
-              return false;
-            }
+          cellValue = this.toSearchableCellValue(col, cellValue);
+          if (_.isUndefined(cellValue) || _.isNull(cellValue)) {
+            return false;
           }
 
           return cellValue.toLowerCase().indexOf(searchTerm) !== -1;
         }).length > 0
       );
     });
+  }
+
+  /**
+   * Convert a cell value into a searchable string. Columns that display values
+   * differently from the raw data can provide `searchFormatter`.
+   */
+  private toSearchableCellValue(col: CdTableColumn, cellValue: any): string | null {
+    if (col.searchFormatter) {
+      return col.searchFormatter(cellValue);
+    }
+
+    if (_.isArray(cellValue)) {
+      cellValue = cellValue.join(' ');
+    } else if (_.isNumber(cellValue) || _.isBoolean(cellValue)) {
+      cellValue = cellValue.toString();
+    }
+
+    if (_.isObjectLike(cellValue)) {
+      if (this.searchableObjects) {
+        return JSON.stringify(cellValue);
+      }
+      return null;
+    }
+
+    return cellValue;
   }
 
   getRowClass() {

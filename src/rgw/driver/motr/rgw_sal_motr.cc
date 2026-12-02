@@ -987,6 +987,7 @@ int MotrBucket::list_multiparts(const DoutPrefixProvider *dpp,
       string& marker,
       const string& delim,
       const int& max_uploads,
+      const bool allow_unordered,
       vector<std::unique_ptr<MultipartUpload>>& uploads,
       map<string, bool> *common_prefixes,
       bool *is_truncated)

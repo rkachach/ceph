@@ -87,6 +87,7 @@ export enum Icons {
   dataTable = 'data-table',
   idea = 'idea',
   userAccessLocked = 'user--access-locked', // User access locked
+  userAdmin = 'user--admin', // System user
   chevronDown = 'chevron--down',
   chevronUp = 'chevron--up',
   connect = 'connect',
@@ -147,7 +148,7 @@ export const ICON_TYPE = {
   deploy: 'deploy',
   edit: 'edit',
   error: 'error--filled',
-  infoCircle: 'info-circle',
+  infoCircle: 'infoCircle',
   notification: 'notification',
   notificationOff: 'notification--off',
   notificationNew: 'notification--new',
@@ -196,7 +197,9 @@ export const ICON_TYPE = {
   folder: 'folder',
   temperature: 'temperature',
   left: 'arrow--left',
-  cloudMonitoring: 'cloud--monitoring'
+  cloudMonitoring: 'cloud--monitoring',
+  userAccessLocked: 'user--access-locked',
+  userAdmin: 'user--admin'
 } as const;
 
 export const EMPTY_STATE_IMAGE = {

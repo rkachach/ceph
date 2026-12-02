@@ -10,6 +10,9 @@
   specify the schedule interval in weeks (e.g. ``2w``), in addition to the
   existing ``d``, ``h``, and ``m`` suffixes.
 
+* CephFS: Added support to search using filter for the commands used for listing the
+  volumes, subvolumes, subvolumegroups, snapshots.
+
 * RADOS: PG autoscaler allows overlapping roots. Each root receives a PG target based
   on its OSDs, with OSDs shared across multiple roots contributing proportionally
   less to each root's allocation.

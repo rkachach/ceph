@@ -72,6 +72,14 @@ $pf-global--image-path: '@patternfly/patternfly/assets/images';
   }
 }
 
+// Icon-only primary buttons (e.g. Crush ruleset Add) must stay centered.
+.cds--btn--primary.cds--btn--icon-only {
+  .cds--btn__icon {
+    margin-bottom: 0 !important;
+    margin-left: 0 !important;
+  }
+}
+
 .primary-dropdown-btn {
   .cds--btn__icon {
     margin-left: 0 !important;
@@ -103,6 +111,14 @@ $pf-global--image-path: '@patternfly/patternfly/assets/images';
     margin-bottom: 2px !important;
     margin-left: 1rem !important;
     position: static !important;
+  }
+}
+
+// Icon-only secondary buttons must stay centered.
+.cds--btn--secondary.cds--btn--icon-only {
+  .cds--btn__icon {
+    margin-bottom: 0 !important;
+    margin-left: 0 !important;
   }
 }
 

@@ -29,7 +29,7 @@ from ceph.deployment.service_spec import ServiceSpec, NFSServiceSpec, Certificat
 from .service_registry import register_cephadm_service
 
 from orchestrator import DaemonDescription, OrchestratorError
-from cephadm.services.cephadmservice import AuthEntity, CephadmDaemonDeploySpec, CephService, \
+from cephadm.services.cephadmservice import AuthEntity, CephadmDaemonDeploySpec, CephService, DaemonDeployContext, \
     RGW_PROFILE_RELEASE
 from cephadm.schedule import get_placement_hosts
 if TYPE_CHECKING:
@@ -320,9 +320,13 @@ class NFSService(CephService):
         if grpc_source != CertificateSource.CEPHADM_SIGNED.value:
             self.mgr.cert_mgr.try_rm_self_signed_cert_key_pair(svc_name, host, label='grpc')
 
-    def prepare_create(self, daemon_spec: CephadmDaemonDeploySpec) -> CephadmDaemonDeploySpec:
+    def prepare_create(
+            self,
+            deploy_ctx: DaemonDeployContext,
+    ) -> CephadmDaemonDeploySpec:
+        daemon_spec = deploy_ctx.daemon_spec
         assert self.TYPE == daemon_spec.daemon_type
-        daemon_spec.final_config, daemon_spec.deps = self.generate_config(daemon_spec)
+        daemon_spec.final_config, daemon_spec.deps = self.generate_config(deploy_ctx)
         return daemon_spec
 
     def get_daemon_nodeid(self, service_name: str, rank: Optional[int]) -> str:
@@ -338,12 +342,12 @@ class NFSService(CephService):
         return f'{service_name}'
 
     @classmethod
-    def get_dependencies(
+    def _get_service_dependencies(
         cls,
         mgr: "CephadmOrchestrator",
         spec: Optional[ServiceSpec] = None,
         daemon_type: Optional[str] = None,
-        hostname: Optional[str] = None
+        hostname: Optional[str] = None,
     ) -> List[str]:
         deps: List[str] = []
         if not spec:
@@ -439,8 +443,7 @@ class NFSService(CephService):
         if nfs_spec.log_to_file:
             deps.append('log_to_file: True')
 
-        parent_deps = super().get_dependencies(mgr, spec, daemon_type)
-        return sorted(deps + parent_deps)
+        return sorted(deps)
 
     @staticmethod
     def _extra_ceph_conf(spec: NFSServiceSpec) -> Optional[str]:
@@ -526,15 +529,23 @@ class NFSService(CephService):
                 sorted(rdma_members), sorted(members),
             )
 
-    def generate_config(self, daemon_spec: CephadmDaemonDeploySpec) -> Tuple[Dict[str, Any], List[str]]:
+    def generate_config(
+            self,
+            deploy_ctx: DaemonDeployContext,
+    ) -> Tuple[Dict[str, Any], List[str]]:
+        daemon_spec = deploy_ctx.daemon_spec
+        spec = deploy_ctx.service_spec
         assert self.TYPE == daemon_spec.daemon_type
         super().prepare_certificates(daemon_spec)
         daemon_type = daemon_spec.daemon_type
         daemon_id = daemon_spec.daemon_id
         host = daemon_spec.host
-        spec = cast(NFSServiceSpec, self.mgr.spec_store[daemon_spec.service_name].spec)
+        nfs_spec = cast(
+            NFSServiceSpec,
+            spec if spec is not None else self.mgr.spec_store[daemon_spec.service_name].spec,
+        )
 
-        nodeid = self.get_daemon_nodeid(spec.service_name(), daemon_spec.rank)
+        nodeid = self.get_daemon_nodeid(nfs_spec.service_name(), daemon_spec.rank)
 
         nfs_idmap_conf = '/etc/ganesha/idmap.conf'
 
@@ -546,12 +557,12 @@ class NFSService(CephService):
         self.mgr.log.info(
             'Ensuring %s is in the ganesha grace table for service %s', nodeid, daemon_spec.service_name
         )
-        self.run_grace_tool(spec, 'add', nodeid)
+        self.run_grace_tool(nfs_spec, 'add', nodeid)
 
         port = daemon_spec.ports[0] if daemon_spec.ports else 2049
         monitoring_ip: Optional[str] = None
         monitoring_port: Optional[int] = None
-        if spec.enable_nfs_metrics:
+        if nfs_spec.enable_nfs_metrics:
             monitoring_ip, monitoring_port = self.get_monitoring_details(
                 daemon_spec.service_name, host, daemon_spec)
 
@@ -560,11 +571,11 @@ class NFSService(CephService):
         rgw_keyring = self.create_rgw_keyring(daemon_spec)
         bind_addr = ''
 
-        if spec.virtual_ip and not spec.enable_haproxy_protocol:
+        if nfs_spec.virtual_ip and not nfs_spec.enable_haproxy_protocol:
             # keepalive_only mode: prioritize virtual_ip
-            bind_addr = spec.virtual_ip
-            daemon_spec.port_ips = {str(port): spec.virtual_ip}
-            # update daemon spec ip for prometheus, as monitoring will happen on this
+            bind_addr = nfs_spec.virtual_ip
+            daemon_spec.port_ips = {str(port): nfs_spec.virtual_ip}
+            # update daemon nfs_spec ip for prometheus, as monitoring will happen on this
             # ip, if no monitor ip specified
             daemon_spec.ip = bind_addr
         elif daemon_spec.ip:
@@ -576,14 +587,14 @@ class NFSService(CephService):
         else:
             logger.debug("using haproxy bind address: %r", bind_addr)
 
-        if spec.enable_rdma:
+        if nfs_spec.enable_rdma:
             self._validate_rdma_support(host, bind_addr)
 
-        if spec.enable_nfs_metrics and monitoring_ip:
+        if nfs_spec.enable_nfs_metrics and monitoring_ip:
             daemon_spec.port_ips.update({str(monitoring_port): monitoring_ip})
 
         ceph_nodes = []
-        hosts = get_placement_hosts(spec, self.mgr.cache.get_schedulable_hosts(), self.mgr.cache.get_draining_hosts())
+        hosts = get_placement_hosts(nfs_spec, self.mgr.cache.get_schedulable_hosts(), self.mgr.cache.get_draining_hosts())
         for host in hosts:
             host_ip = self.mgr.inventory.get_addr(host.hostname)
             ceph_nodes.append(host_ip)
@@ -591,38 +602,38 @@ class NFSService(CephService):
         cluster_qos_port = None
         if daemon_spec.ports and len(daemon_spec.ports) > 2:
             cluster_qos_port = daemon_spec.ports[2]
-        elif spec.cluster_qos_port:
-            cluster_qos_port = spec.cluster_qos_port
+        elif nfs_spec.cluster_qos_port:
+            cluster_qos_port = nfs_spec.cluster_qos_port
 
-        add_kmip_block = (spec.kmip_cert and spec.kmip_key and spec.kmip_ca_cert and spec.kmip_host_list)
+        add_kmip_block = (nfs_spec.kmip_cert and nfs_spec.kmip_key and nfs_spec.kmip_ca_cert and nfs_spec.kmip_host_list)
 
         # generate the ganesha config
         rdma_port = None
-        if spec.enable_rdma and daemon_spec.ports and len(daemon_spec.ports) > 3:
+        if nfs_spec.enable_rdma and daemon_spec.ports and len(daemon_spec.ports) > 3:
             rdma_port = daemon_spec.ports[3]
-        elif spec.enable_rdma:
-            rdma_port = spec.rdma_port
+        elif nfs_spec.enable_rdma:
+            rdma_port = nfs_spec.rdma_port
 
         tsm_port = None
-        if spec.enable_tsm and daemon_spec.ports:
+        if nfs_spec.enable_tsm and daemon_spec.ports:
             # If RDMA enabled: ports = [nfs, mon, qos, rdma, tsm] -> index 4
             # If RDMA disabled: ports = [nfs, mon, qos, tsm] -> index 3
-            tsm_port_index = 4 if spec.enable_rdma else 3
+            tsm_port_index = 4 if nfs_spec.enable_rdma else 3
             if len(daemon_spec.ports) > tsm_port_index:
                 tsm_port = daemon_spec.ports[tsm_port_index]
             else:
-                tsm_port = spec.tsm_port
-        elif spec.enable_tsm:
-            tsm_port = spec.tsm_port
+                tsm_port = nfs_spec.tsm_port
+        elif nfs_spec.enable_tsm:
+            tsm_port = nfs_spec.tsm_port
 
         def get_ganesha_conf() -> str:
             context: Dict[str, Any] = {
                 "user": rados_user,
                 "nodeid": nodeid,
                 "pool": POOL_NAME,
-                "namespace": spec.service_id,
+                "namespace": nfs_spec.service_id,
                 "rgw_user": rgw_user,
-                "url": f'rados://{POOL_NAME}/{spec.service_id}/{spec.rados_config_name()}',
+                "url": f'rados://{POOL_NAME}/{nfs_spec.service_id}/{nfs_spec.rados_config_name()}',
                 # fall back to default NFS port if not present in daemon_spec
                 "port": port,
                 "monitoring_addr": monitoring_ip,
@@ -631,46 +642,46 @@ class NFSService(CephService):
                 "bind_addr": bind_addr,
                 "haproxy_hosts": [],
                 "nfs_idmap_conf": nfs_idmap_conf,
-                "enable_nlm": str(spec.enable_nlm).lower(),
-                "enable_rdma": spec.enable_rdma,
+                "enable_nlm": str(nfs_spec.enable_nlm).lower(),
+                "enable_rdma": nfs_spec.enable_rdma,
                 "rdma_port": rdma_port,
                 "cluster_id": self.mgr._cluster_fsid,
-                "tls_add": spec.ssl,
-                "tls_ciphers": spec.tls_ciphers,
-                "tls_min_version": spec.tls_min_version,
-                "tls_ktls": spec.tls_ktls,
-                "tls_debug": spec.tls_debug,
+                "tls_add": nfs_spec.ssl,
+                "tls_ciphers": nfs_spec.tls_ciphers,
+                "tls_min_version": nfs_spec.tls_min_version,
+                "tls_ktls": nfs_spec.tls_ktls,
+                "tls_debug": nfs_spec.tls_debug,
                 "ceph_nodes": ceph_nodes,
-                "protocols": "3, 4" if spec.enable_nfsv3 else "4",
-                "enable_nfs_metrics": spec.enable_nfs_metrics,
+                "protocols": "3, 4" if nfs_spec.enable_nfsv3 else "4",
+                "enable_nfs_metrics": nfs_spec.enable_nfs_metrics,
                 "use_old_nodeid": False if nodeid.isdigit() else True,
-                "enable_virtual_server": str(spec.enable_virtual_server).lower(),
-                "kmip_addrs": spec.kmip_host_list if add_kmip_block else None,
-                "enable_tsm": spec.enable_tsm,
+                "enable_virtual_server": str(nfs_spec.enable_virtual_server).lower(),
+                "kmip_addrs": nfs_spec.kmip_host_list if add_kmip_block else None,
+                "enable_tsm": nfs_spec.enable_tsm,
                 "tsm_port": tsm_port,
-                "enable_client_object_cache": spec.enable_client_object_cache,
+                "enable_client_object_cache": nfs_spec.enable_client_object_cache,
                 "client_object_cache_size": (
-                    with_units_to_int(str(spec.client_object_cache_size))
-                    if spec.client_object_cache_size is not None else None
+                    with_units_to_int(str(nfs_spec.client_object_cache_size))
+                    if nfs_spec.client_object_cache_size is not None else None
                 ),
                 "client_object_cache_max_dirty": (
-                    with_units_to_int(str(spec.client_object_cache_max_dirty))
-                    if spec.client_object_cache_max_dirty is not None else None
+                    with_units_to_int(str(nfs_spec.client_object_cache_max_dirty))
+                    if nfs_spec.client_object_cache_max_dirty is not None else None
                 ),
-                "mem_stats_disable": spec.mem_stats_disable,
+                "mem_stats_disable": nfs_spec.mem_stats_disable,
                 "ceph_nodeid": daemon_id,
-                "clients_per_pool": spec.clients_per_pool,
+                "clients_per_pool": nfs_spec.clients_per_pool,
             }
-            if spec.enable_haproxy_protocol:
+            if nfs_spec.enable_haproxy_protocol:
                 context["haproxy_hosts"] = self._haproxy_hosts()
-                if spec.virtual_ip and spec.virtual_ip not in context["haproxy_hosts"]:
-                    context["haproxy_hosts"].append(spec.virtual_ip)
+                if nfs_spec.virtual_ip and nfs_spec.virtual_ip not in context["haproxy_hosts"]:
+                    context["haproxy_hosts"].append(nfs_spec.virtual_ip)
                 logger.debug("selected haproxy_hosts: %r", context["haproxy_hosts"])
             return self.mgr.template.render('services/nfs/ganesha.conf.j2', context)
 
         # generate the idmap config
         def get_idmap_conf() -> str:
-            idmap_conf = spec.idmap_conf
+            idmap_conf = nfs_spec.idmap_conf
             output = ''
             if idmap_conf is not None:
                 cp = ConfigParser()
@@ -686,17 +697,17 @@ class NFSService(CephService):
         def get_cephadm_config() -> Dict[str, Any]:
             config: Dict[str, Any] = {}
             config['pool'] = POOL_NAME
-            config['namespace'] = spec.service_id
+            config['namespace'] = nfs_spec.service_id
             config['userid'] = rados_user
             config['extra_args'] = ['-N', 'NIV_EVENT']
             config['files'] = {
                 'ganesha.conf': get_ganesha_conf(),
                 'idmap.conf': get_idmap_conf()
             }
-            if spec.ssl:
+            if nfs_spec.ssl:
                 tls_creds = self.get_certificates(
                     daemon_spec,
-                    ips=self.get_certificate_ips(spec, daemon_spec),
+                    ips=self.get_certificate_ips(nfs_spec, daemon_spec),
                     ca_cert_required=True,
                 )
                 config['files'].update({
@@ -710,9 +721,9 @@ class NFSService(CephService):
                     'kmip_key',
                     'kmip_ca_cert',
                 ]:
-                    config['files'][f'{kmip_cert_key_field}.pem'] = getattr(spec, kmip_cert_key_field)
+                    config['files'][f'{kmip_cert_key_field}.pem'] = getattr(nfs_spec, kmip_cert_key_field)
 
-            server_cert, server_key, client_cert, client_key, ca_cert = self._get_grpc_certs(spec, daemon_spec)
+            server_cert, server_key, client_cert, client_key, ca_cert = self._get_grpc_certs(nfs_spec, daemon_spec)
             config['files'].update({
                 'grpc_server.crt': server_cert,
                 'grpc_server.key': server_key,
@@ -723,23 +734,24 @@ class NFSService(CephService):
                     daemon_type, daemon_id,
                     keyring=rados_keyring,
                     host=host,
-                    extra_ceph_config=self._extra_ceph_conf(spec),
+                    extra_ceph_config=self._extra_ceph_conf(nfs_spec),
                 )
             )
-            if spec.enable_cephfs_client_log:
+            if nfs_spec.enable_cephfs_client_log:
                 config['enable_cephfs_client_log'] = True
-                config['cephfs_client_log_dir'] = self._get_cephfs_client_log_dir(spec)
+                config['cephfs_client_log_dir'] = self._get_cephfs_client_log_dir(nfs_spec)
             config['rgw'] = {
                 'cluster': 'ceph',
                 'user': rgw_user,
                 'keyring': rgw_keyring,
             }
-            config['enable_rdma'] = spec.enable_rdma
-            config['log_to_file'] = spec.log_to_file
+            config['enable_rdma'] = nfs_spec.enable_rdma
+            config['log_to_file'] = nfs_spec.log_to_file
             logger.debug('Generated cephadm config-json: %s' % config)
             return config
 
-        return get_cephadm_config(), self.get_dependencies(self.mgr, spec)
+        return get_cephadm_config(), self.get_dependencies(
+            self.mgr, nfs_spec, daemon_spec.daemon_type)
 
     def pre_daemon_service_config(self, spec: ServiceSpec) -> None:
         nfs_spec = cast(NFSServiceSpec, spec)
@@ -930,6 +942,27 @@ class NFSService(CephService):
         super().post_remove(daemon, is_failed_deploy=is_failed_deploy)
         self.remove_rgw_keyring(daemon)
         self.remove_keyring(daemon)
+
+    def should_parallelize_action(
+        self,
+        dd: DaemonDescription,
+        spec: Optional[ServiceSpec],
+        curr_deps: List[str],
+        last_deps: List[str],
+        action: str = '',
+    ) -> bool:
+        # start/stop do not affect in-memory TSM data, so they are always
+        # parallel irrespective of the TSM status
+        if action in ('start', 'stop'):
+            return True
+        # redeploy/reconfig/restart: only a daemon whose TSM is already enabled
+        # (in both the current and the last applied config) holds in-memory TSM
+        # data that serial execution protects. Everything else (TSM disabled, or
+        # TSM being enabled so all daemons must restart around the same time) is
+        # parallel to avoid multiple grace periods.
+        curr_tsm = any(d.startswith('enable_tsm: True') for d in curr_deps)
+        last_tsm = any(d.startswith('enable_tsm: True') for d in last_deps)
+        return not (curr_tsm and last_tsm)
 
     def ok_to_stop(self,
                    daemon_ids: List[str],

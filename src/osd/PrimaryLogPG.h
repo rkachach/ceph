@@ -650,6 +650,9 @@ public:
   }
 
   PerfCounters *get_logger() override;
+  PerfCounters &get_perf_logger() override {
+    return PG::get_perf_logger();
+  }
 
   ceph_tid_t get_tid() override { return osd->get_tid(); }
 
@@ -947,9 +950,9 @@ protected:
 
   OpRequestRef active_coro_op = nullptr;
   std::shared_ptr<resume_token_t> coro_resumer = nullptr;
-  bool coro_op_in_flight = false;
-  std::list<OpRequestRef> waiting_for_coro_op;
   OpContext* active_coro_ctx = nullptr;
+  // true while the op's coroutine is suspended waiting for its async reads
+  bool coro_awaits_reads = false;
 
   /**
    * Grabs locks for OpContext, should be cleaned up in close_op_ctx
@@ -1684,6 +1687,7 @@ public:
   void do_op_impl(OpRequestRef op, ThreadPool::TPHandle *handle = nullptr);
   void do_op(OpRequestRef& op, ThreadPool::TPHandle *handle = nullptr);
   void on_coroutine_complete();
+  void stop_coroutine();
   void record_write_error(OpRequestRef op, const hobject_t &soid,
 			  MOSDOpReply *orig_reply, int r,
 			  OpContext *ctx_for_op_returns=nullptr);
@@ -2148,6 +2152,17 @@ public:
     std::map<std::string, ceph::buffer::list, std::less<>> *out);
   int get_internal_versions(const hobject_t& soid,
                             std::map<shard_id_t, eversion_t>* out);
+  /// the version of each shard of an object of an erasure coded pool; the
+  /// shards of every zone have the versions of the first zone's shards
+  static std::map<shard_id_t, eversion_t> get_shard_versions(
+    const object_info_t& oi, const pg_pool_t& pool) {
+    std::map<shard_id_t, eversion_t> versions;
+    for (unsigned i = 0; i < pool.get_size(); ++i) {
+      const shard_id_t shard(i);
+      versions[shard] = oi.get_version_for_shard(pool.get_relative_shard(shard));
+    }
+    return versions;
+  }
 
 public:
   void set_dynamic_perf_stats_queries(

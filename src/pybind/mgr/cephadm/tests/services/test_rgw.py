@@ -1,9 +1,8 @@
-
 import pytest
 from unittest.mock import patch, MagicMock
 
 from orchestrator import OrchestratorError
-from cephadm.services.cephadmservice import CephadmDaemonDeploySpec, RgwService
+from cephadm.services.cephadmservice import CephadmDaemonDeploySpec, DaemonDeployContext, RgwService
 from cephadm.services.service_registry import service_registry
 from cephadm.module import CephadmOrchestrator
 from ceph.deployment.service_spec import RGWSpec, CertificateSource, PlacementSpec
@@ -752,14 +751,14 @@ class TestRGWService:
                         metrics_push_timeout=120)
             with with_service(cephadm_module, s):
                 svc = service_registry.get_service('rgw')
-                daemon_spec = svc.prepare_create(CephadmDaemonDeploySpec(
+                daemon_spec = svc.prepare_create(DaemonDeployContext(CephadmDaemonDeploySpec(
                     host='host1',
                     daemon_type='rgw',
                     daemon_id='foo.host1.0',
                     service_name=s.service_name(),
                     ports=[80],
                     ip=None,
-                ))
+                )))
                 mp = daemon_spec.final_config.get('metrics_push')
                 assert mp is not None
                 assert mp['interval'] == 1800
@@ -783,14 +782,14 @@ class TestRGWService:
                         metrics_push_enabled=True)
             with with_service(cephadm_module, s):
                 svc = service_registry.get_service('rgw')
-                daemon_spec = svc.prepare_create(CephadmDaemonDeploySpec(
+                daemon_spec = svc.prepare_create(DaemonDeployContext(CephadmDaemonDeploySpec(
                     host='host1',
                     daemon_type='rgw',
                     daemon_id='foo.host1.0',
                     service_name=s.service_name(),
                     ports=[80],
                     ip=None,
-                ))
+                )))
                 assert daemon_spec.final_config.get('metrics_push') is None
                 assert daemon_spec.final_config.get('metrics_push_target') is None
                 assert daemon_spec.final_config.get('metrics_push_cleanup') is None
@@ -816,22 +815,22 @@ class TestRGWService:
                 with patch.object(cephadm_module.cache,
                                   'get_daemons_by_service',
                                   return_value=[d2, d1]):
-                    elected_spec = svc.prepare_create(CephadmDaemonDeploySpec(
+                    elected_spec = svc.prepare_create(DaemonDeployContext(CephadmDaemonDeploySpec(
                         host='host1',
                         daemon_type='rgw',
                         daemon_id='foo.host1.aaa',
                         service_name=s.service_name(),
                         ports=[80],
                         ip=None,
-                    ))
-                    other_spec = svc.prepare_create(CephadmDaemonDeploySpec(
+                    )))
+                    other_spec = svc.prepare_create(DaemonDeployContext(CephadmDaemonDeploySpec(
                         host='host1',
                         daemon_type='rgw',
                         daemon_id='foo.host1.zzz',
                         service_name=s.service_name(),
                         ports=[80],
                         ip=None,
-                    ))
+                    )))
                     assert elected_spec.final_config.get('metrics_push') is not None
                     assert other_spec.final_config.get('metrics_push') is None
                     assert other_spec.final_config.get('metrics_push_target') == {
@@ -851,14 +850,14 @@ class TestRGWService:
                         metrics_push_enabled=False)
             with with_service(cephadm_module, s):
                 svc = service_registry.get_service('rgw')
-                daemon_spec = svc.prepare_create(CephadmDaemonDeploySpec(
+                daemon_spec = svc.prepare_create(DaemonDeployContext(CephadmDaemonDeploySpec(
                     host='host1',
                     daemon_type='rgw',
                     daemon_id='foo.host1.0',
                     service_name=s.service_name(),
                     ports=[80],
                     ip=None,
-                ))
+                )))
                 assert daemon_spec.final_config.get('metrics_push') is None
                 assert daemon_spec.final_config.get('metrics_push_target') is None
                 assert daemon_spec.final_config.get('metrics_push_cleanup') is True
@@ -895,3 +894,19 @@ def test_rgw_metrics_push_pushgateway_starting_still_yields_url():
     svc = RgwService.__new__(RgwService)
     svc.mgr = mgr
     assert svc._get_pushgateway_url() == 'http://10.0.0.1:9091'
+
+
+def test_rgw_dependencies_include_legacy_frontend_certificate_hash():
+    from cephadm import utils
+
+    spec = RGWSpec(
+        service_id='foo',
+        rgw_frontend_ssl_certificate=['CERT', 'CHAIN'],
+    )
+
+    cert = "CERT\nCHAIN"
+
+    # DS also tracks the frontend config hash, so check membership instead
+    # of the exact upstream list.
+    deps = RgwService.get_dependencies(MagicMock(), spec, 'rgw')
+    assert f'ssl-cert:{utils.config_hash(cert)}' in deps

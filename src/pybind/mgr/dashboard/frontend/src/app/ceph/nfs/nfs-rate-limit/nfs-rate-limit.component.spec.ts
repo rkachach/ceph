@@ -1,11 +1,10 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { HttpClientTestingModule } from '@angular/common/http/testing';
-import { ReactiveFormsModule, Validators } from '@angular/forms';
-import { CommonModule } from '@angular/common';
+import { Validators } from '@angular/forms';
 import { configureTestBed } from '~/testing/unit-test-helper';
 import { RouterTestingModule } from '@angular/router/testing';
 import { FormatterService } from '~/app/shared/services/formatter.service';
-import { NFS_TYPE } from '../models/nfs-cluster-config';
+import { NfsType, QOSType } from '../models/nfs-cluster-config';
 import { NfsRateLimitComponent } from './nfs-rate-limit.component';
 
 describe('NfsRateLimitComponent', () => {
@@ -13,8 +12,7 @@ describe('NfsRateLimitComponent', () => {
   let fixture: ComponentFixture<NfsRateLimitComponent>;
 
   configureTestBed({
-    declarations: [NfsRateLimitComponent],
-    imports: [HttpClientTestingModule, RouterTestingModule, ReactiveFormsModule, CommonModule],
+    imports: [HttpClientTestingModule, RouterTestingModule, NfsRateLimitComponent],
     providers: [FormatterService]
   });
 
@@ -32,35 +30,31 @@ describe('NfsRateLimitComponent', () => {
       component.isEdit = true;
     });
     it('should handle type "cluster" with QoS enabled', () => {
-      component.type = NFS_TYPE.cluster;
+      component.type = NfsType.cluster;
       component.nfsClusterData = { enable_bw_control: true } as any;
       spyOn(component, 'setFormData');
       component.loadConditionCheck();
-      expect(component.showDisableWarning).toBeFalsy();
       expect(component.allowQoS).toBeTruthy();
-      expect(component.clusterQosDisabled).toBeFalsy();
       expect(component.setFormData).toHaveBeenCalledWith(component.nfsClusterData);
     });
 
     it('should handle type "export" with cluster QoS enabled', () => {
-      component.type = NFS_TYPE.export;
+      component.type = NfsType.export;
       component.nfsClusterData = { enable_bw_control: true } as any;
       spyOn(component, 'setFormData');
       component.loadConditionCheck();
-      expect(component.showDisableWarning).toBeFalsy();
       expect(component.allowQoS).toBeTruthy();
       expect(component.setFormData).toHaveBeenCalledWith(component.nfsExportdata);
     });
 
     it('should handle type "export" with export QoS enabled and cluster QoS disabled', () => {
-      component.type = NFS_TYPE.export;
+      component.type = NfsType.export;
       component.nfsClusterData = { enable_bw_control: false } as any;
       component.nfsExportdata = { enable_bw_control: true } as any;
       spyOn(component, 'registerQoSChange');
       spyOn(component, 'setFormData');
       spyOn(component, 'showDisabledField');
       component.loadConditionCheck();
-      expect(component.showDisableWarning).toBeFalsy();
       expect(component.allowQoS).toBeTruthy();
       expect(component.registerQoSChange).toHaveBeenCalledWith(component.nfsClusterData.qos_type);
       expect(component.setFormData).toHaveBeenCalledWith(component.nfsExportdata);
@@ -68,42 +62,36 @@ describe('NfsRateLimitComponent', () => {
     });
 
     it('should handle type "export" with both cluster and export QoS disabled', () => {
-      component.type = NFS_TYPE.export;
+      component.type = NfsType.export;
       component.nfsClusterData = { enable_bw_control: false } as any;
       component.nfsExportdata = { enable_bw_control: false } as any;
       component.loadConditionCheck();
-      expect(component.showDisableWarning).toBeFalsy();
       expect(component.allowQoS).toBeFalsy();
     });
 
     it('should handle type "cluster" with IOPS enabled', () => {
-      component.type = NFS_TYPE.cluster;
+      component.type = NfsType.cluster;
       component.nfsClusterData = { enable_iops_control: true } as any;
       spyOn(component, 'setFormData');
 
       component.loadConditionCheck();
 
-      expect(component.showDisableWarning).toBeFalsy();
       expect(component.allowIops).toBeTruthy();
-      expect(component.clusterIopsDisabled).toBeFalsy();
       expect(component.setFormData).toHaveBeenCalledWith(component.nfsClusterData);
     });
 
     it('should handle type "export" with IOPS enabled for export and cluster disabled', () => {
-      component.type = NFS_TYPE.export;
+      component.type = NfsType.export;
       component.nfsClusterData = { enable_iops_control: false } as any;
       component.nfsExportdata = { enable_iops_control: true } as any;
-      spyOn(component, 'registerQoSIOPSChange');
+      spyOn(component, 'registerQoSChange');
       spyOn(component, 'setFormData');
       spyOn(component, 'showDisabledIopsField');
 
       component.loadConditionCheck();
 
-      expect(component.showDisableWarning).toBeFalsy();
       expect(component.allowIops).toBeTruthy();
-      expect(component.registerQoSIOPSChange).toHaveBeenCalledWith(
-        component.nfsClusterData.qos_type
-      );
+      expect(component.registerQoSChange).toHaveBeenCalledWith(component.nfsClusterData.qos_type);
       expect(component.setFormData).toHaveBeenCalledWith(component.nfsExportdata);
       expect(component.showDisabledIopsField).toHaveBeenCalled();
     });
@@ -112,6 +100,26 @@ describe('NfsRateLimitComponent', () => {
   describe('setValidation', () => {
     beforeEach(() => {
       component.createForm();
+    });
+
+    it('should require qos_type when bandwidth or IOPS is enabled', () => {
+      component.rateLimitForm.controls['qos_type'].setValue('');
+      component.rateLimitForm.controls['enable_qos'].setValue(true);
+      component.setValidation();
+      expect(component.rateLimitForm.controls['qos_type'].hasError('required')).toBe(true);
+
+      component.rateLimitForm.controls['enable_qos'].setValue(false);
+      component.rateLimitForm.controls['enable_ops'].setValue(true);
+      component.setValidation();
+      expect(component.rateLimitForm.controls['qos_type'].hasError('required')).toBe(true);
+
+      component.rateLimitForm.controls['qos_type'].setValue(QOSType.PerShare);
+      component.setValidation();
+      expect(component.rateLimitForm.controls['qos_type'].hasError('required')).toBe(false);
+
+      component.rateLimitForm.controls['enable_ops'].setValue(false);
+      component.setValidation();
+      expect(component.rateLimitForm.controls['qos_type'].hasError('required')).toBe(false);
     });
 
     it('should set validators for PerShare QoS type and remove for others', () => {
@@ -181,7 +189,7 @@ describe('NfsRateLimitComponent', () => {
     });
 
     it('should set validators for PerShare QoS type for IOPS and remove for others', () => {
-      component.qosiopsTypeVal = 'PerShare';
+      component.qosTypeVal = 'PerShare';
       component.rateLimitForm.controls['enable_ops'].setValue(true);
       jest.spyOn(component.rateLimitForm.controls['max_export_iops'], 'addValidators');
       jest.spyOn(component.rateLimitForm.controls['max_client_iops'], 'removeValidators');
@@ -195,7 +203,7 @@ describe('NfsRateLimitComponent', () => {
     });
 
     it('should set validators for PerClient QoS type for IOPS and remove for others', () => {
-      component.qosiopsTypeVal = 'PerClient';
+      component.qosTypeVal = 'PerClient';
       component.rateLimitForm.controls['enable_ops'].setValue(true);
       jest.spyOn(component.rateLimitForm.controls['max_client_iops'], 'addValidators');
       jest.spyOn(component.rateLimitForm.controls['max_export_iops'], 'removeValidators');
@@ -209,7 +217,7 @@ describe('NfsRateLimitComponent', () => {
     });
 
     it('should set validators for PerShare_PerClient QoS type for IOPS and remove for others', () => {
-      component.qosiopsTypeVal = 'PerShare_PerClient';
+      component.qosTypeVal = 'PerShare_PerClient';
       component.rateLimitForm.controls['enable_ops'].setValue(true);
       jest.spyOn(component.rateLimitForm.controls['max_export_iops'], 'addValidators');
       jest.spyOn(component.rateLimitForm.controls['max_client_iops'], 'addValidators');
@@ -228,56 +236,17 @@ describe('NfsRateLimitComponent', () => {
       component.createForm();
     });
 
-    it('should add validators when QoS is enabled (val is true)', () => {
+    it('should refresh validators via setValidation', () => {
       jest.spyOn(component, 'setValidation');
       component.showMaxBwNote(true, 'bw');
       expect(component.setValidation).toHaveBeenCalled();
-    });
-
-    it('should remove validators for bandwidth fields when QoS is disabled and type is "bw"', () => {
-      jest.spyOn(component.rateLimitForm.controls['max_export_read_bw'], 'removeValidators');
-      jest.spyOn(component.rateLimitForm.controls['max_export_write_bw'], 'removeValidators');
-      jest.spyOn(component.rateLimitForm.controls['max_client_read_bw'], 'removeValidators');
-      jest.spyOn(component.rateLimitForm.controls['max_client_write_bw'], 'removeValidators');
-      component.showMaxBwNote(false, 'bw');
-      expect(
-        component.rateLimitForm.controls['max_export_read_bw'].removeValidators
-      ).toHaveBeenCalledWith(Validators.required);
-      expect(
-        component.rateLimitForm.controls['max_export_write_bw'].removeValidators
-      ).toHaveBeenCalledWith(Validators.required);
-      expect(
-        component.rateLimitForm.controls['max_client_read_bw'].removeValidators
-      ).toHaveBeenCalledWith(Validators.required);
-      expect(
-        component.rateLimitForm.controls['max_client_write_bw'].removeValidators
-      ).toHaveBeenCalledWith(Validators.required);
-    });
-
-    it('should remove validators for iops fields when QoS is disabled and type is "iops"', () => {
-      jest.spyOn(component.rateLimitForm.controls['max_export_iops'], 'removeValidators');
-      jest.spyOn(component.rateLimitForm.controls['max_client_iops'], 'removeValidators');
       component.showMaxBwNote(false, 'iops');
-      expect(
-        component.rateLimitForm.controls['max_export_iops'].removeValidators
-      ).toHaveBeenCalledWith(Validators.required);
-      expect(
-        component.rateLimitForm.controls['max_client_iops'].removeValidators
-      ).toHaveBeenCalledWith(Validators.required);
-    });
-
-    it('should not call removeValidators if the type does not match "bw" or "iops"', () => {
-      const removeValidatorsSpy = jest.spyOn(
-        component.rateLimitForm.controls['max_export_read_bw'],
-        'removeValidators'
-      );
-      component.showMaxBwNote(false, 'unknownType');
-      expect(removeValidatorsSpy).not.toHaveBeenCalled();
+      expect(component.setValidation).toHaveBeenCalledTimes(2);
     });
   });
 
   describe('registerQoSChange', () => {
-    it('should set validation and show note if QoS type is changed', () => {
+    it('should set validation when QoS type changes', () => {
       component.isEdit = true;
       component.nfsClusterData = { qos_type: 'oldType' } as any;
       jest.spyOn(component, 'setValidation');
@@ -285,10 +254,9 @@ describe('NfsRateLimitComponent', () => {
       component.registerQoSChange('newType');
 
       expect(component.setValidation).toHaveBeenCalled();
-      expect(component.showQostypeChangeNote).toBeTruthy();
     });
 
-    it('should set validation and not show note if QoS type is not changed', () => {
+    it('should set validation when QoS type is unchanged', () => {
       component.isEdit = true;
       component.nfsClusterData = { qos_type: 'sameType' } as any;
       jest.spyOn(component, 'setValidation');
@@ -296,7 +264,6 @@ describe('NfsRateLimitComponent', () => {
       component.registerQoSChange('sameType');
 
       expect(component.setValidation).toHaveBeenCalled();
-      expect(component.showQostypeChangeNote).toBeFalsy();
     });
   });
 
@@ -310,21 +277,74 @@ describe('NfsRateLimitComponent', () => {
         enable_bw_control: true,
         enable_iops_control: false,
         qos_type: 'PerShare',
-        max_export_read_bw: 300,
-        max_export_write_bw: 400
+        max_export_read_bw: 1048576,
+        max_export_write_bw: 2097152
       };
       component.setFormData(data);
       expect(component.rateLimitForm.get('enable_qos')?.value).toBe(data.enable_bw_control);
       expect(component.rateLimitForm.get('enable_ops')?.value).toBe(data.enable_iops_control);
       expect(component.rateLimitForm.get('qos_type')?.value).toBe(data.qos_type);
-      expect(component.rateLimitForm.get('max_export_read_bw')?.value).toBe(300);
-      expect(component.rateLimitForm.get('max_export_write_bw')?.value).toBe(400);
+      expect(component.rateLimitForm.get('max_export_read_bw')?.value).toBe(1);
+      expect(component.rateLimitForm.get('max_export_read_bw_unit')?.value).toBe('MiB/s');
+      expect(component.rateLimitForm.get('max_export_write_bw')?.value).toBe(2);
+      expect(component.rateLimitForm.get('max_export_write_bw_unit')?.value).toBe('MiB/s');
+    });
+
+    it('should handle KiB/s values', () => {
+      const data = {
+        enable_bw_control: true,
+        enable_iops_control: false,
+        qos_type: 'PerShare',
+        max_export_read_bw: 5120,
+        max_export_write_bw: 10240
+      };
+      component.setFormData(data);
+      expect(component.rateLimitForm.get('max_export_read_bw')?.value).toBe(5);
+      expect(component.rateLimitForm.get('max_export_read_bw_unit')?.value).toBe('KiB/s');
+      expect(component.rateLimitForm.get('max_export_write_bw')?.value).toBe(10);
+      expect(component.rateLimitForm.get('max_export_write_bw_unit')?.value).toBe('KiB/s');
+    });
+
+    it('should handle IOPS data', () => {
+      const data = {
+        enable_bw_control: false,
+        enable_iops_control: true,
+        qos_type: 'PerShare',
+        max_export_iops: 500,
+        max_client_iops: 1000
+      };
+      component.setFormData(data);
+      expect(component.rateLimitForm.get('max_export_iops')?.value).toBe(500);
+      expect(component.rateLimitForm.get('max_client_iops')?.value).toBe(1000);
+    });
+
+    it('should preserve combined bandwidth settings without requiring split fields', () => {
+      const data = {
+        enable_bw_control: true,
+        enable_iops_control: false,
+        qos_type: 'PerShare',
+        combined_rw_bw_control: true,
+        max_export_combined_bw: 1048576
+      };
+      component.qosTypeVal = QOSType.PerShare;
+      component.setFormData(data);
+
+      expect(component.combinedBwCtrl).toBe(true);
+      expect(component.rateLimitForm.get('max_export_read_bw')?.valid).toBe(true);
+      expect(component.rateLimitForm.get('max_export_write_bw')?.valid).toBe(true);
+      expect(component._getRateLimitArgs()).toEqual(
+        expect.objectContaining({
+          enable_qos: true,
+          combined_rw_bw_control: true,
+          max_export_combined_bw: 1048576,
+          max_client_combined_bw: 0
+        })
+      );
     });
   });
 
   describe('getRateLimitFormValue', () => {
-    it('should return rate limit args if form is dirty', () => {
-      jest.spyOn(component, '_isRateLimitFormDirty').mockReturnValue(true);
+    it('should return rate limit args', () => {
       const rateLimitArgs = { enable_qos: true } as any;
       jest.spyOn(component, '_getRateLimitArgs').mockReturnValue(rateLimitArgs);
       const result = component.getRateLimitFormValue();
@@ -333,60 +353,19 @@ describe('NfsRateLimitComponent', () => {
     });
   });
 
-  describe('rateLimitBytesMaxSizeValidator', () => {
-    it('should return validation error for invalid input', () => {
-      const control = { value: 'invalid' } as any;
-      jest
-        .spyOn(FormatterService.prototype, 'performValidation')
-        .mockReturnValue({ rateByteMaxSize: true });
-      const result = component.rateLimitBytesMaxSizeValidator(control);
-      expect(result).toEqual({ rateByteMaxSize: true });
-    });
-
-    it('should return null for valid input', () => {
-      const control = { value: '100MB/s' } as any;
-      jest.spyOn(FormatterService.prototype, 'performValidation').mockReturnValue(null);
-      const result = component.rateLimitBytesMaxSizeValidator(control);
-      expect(result).toBeNull();
-    });
-  });
   describe('createForm', () => {
     it('should create the form with default values', () => {
       component.createForm();
       expect(component.rateLimitForm.get('enable_qos')?.value).toBe(false);
-      expect(component.rateLimitForm.get('qos_type')?.value).toBe('');
+      expect(component.rateLimitForm.get('qos_type')?.value).toBe(QOSType.PerShare);
       expect(component.rateLimitForm.get('max_export_read_bw')?.value).toBeNull();
       expect(component.rateLimitForm.get('max_export_write_bw')?.value).toBeNull();
       expect(component.rateLimitForm.get('max_client_read_bw')?.value).toBeNull();
       expect(component.rateLimitForm.get('max_client_write_bw')?.value).toBeNull();
-    });
-  });
-
-  describe('getbwTypeHelp', () => {
-    it('should return the help text for the given bwType', () => {
-      component.bwTypeArr = [{ value: 'Individual', help: 'Individual help text' }];
-      const result = component.getbwTypeHelp('Individual');
-      expect(result).toBe('Individual help text');
-    });
-
-    it('should return an empty string if bwType is not found', () => {
-      component.bwTypeArr = [{ value: 'Combined', help: 'Combined help text' }];
-      const result = component.getbwTypeHelp('Individual');
-      expect(result).toBe('');
-    });
-  });
-
-  describe('getQoSTypeHelper', () => {
-    it('should return the help text for the given qosType', () => {
-      component.qosType = [{ value: 'PerShare', help: 'PerShare help text', key: 'PerShare' }];
-      const result = component.getQoSTypeHelper('PerShare');
-      expect(result).toBe('PerShare help text');
-    });
-
-    it('should return an empty string if qosType is not found', () => {
-      component.qosType = [{ value: 'PerClient', help: 'PerClient help text', key: 'PerClient' }];
-      const result = component.getQoSTypeHelper('PerShare');
-      expect(result).toBe('');
+      expect(component.rateLimitForm.get('max_export_read_bw_unit')?.value).toBe('MiB/s');
+      expect(component.rateLimitForm.get('max_export_write_bw_unit')?.value).toBe('MiB/s');
+      expect(component.rateLimitForm.get('max_client_read_bw_unit')?.value).toBe('MiB/s');
+      expect(component.rateLimitForm.get('max_client_write_bw_unit')?.value).toBe('MiB/s');
     });
   });
 
@@ -405,23 +384,6 @@ describe('NfsRateLimitComponent', () => {
     });
   });
 
-  describe('_isRateLimitFormDirty', () => {
-    beforeEach(() => {
-      component.createForm();
-    });
-
-    it('should return true if any form control is dirty', () => {
-      component.rateLimitForm.get('enable_qos')?.markAsDirty();
-      const result = component._isRateLimitFormDirty();
-      expect(result).toBeTruthy();
-    });
-
-    it('should return false if no form control is dirty', () => {
-      const result = component._isRateLimitFormDirty();
-      expect(result).toBeFalsy();
-    });
-  });
-
   describe('_getRateLimitArgs', () => {
     beforeEach(() => {
       component.createForm();
@@ -431,46 +393,127 @@ describe('NfsRateLimitComponent', () => {
     it('should return the correct rate limit args for PerShare', () => {
       component.rateLimitForm.get('enable_qos')?.setValue(true);
       component.rateLimitForm.get('qos_type')?.setValue('PerShare');
-      component.rateLimitForm.get('max_export_read_bw')?.setValue('100MB/s');
-      component.rateLimitForm.get('max_export_write_bw')?.setValue('200MB/s');
-      jest.spyOn(FormatterService.prototype, 'toBytes').mockReturnValue(100);
+      component.rateLimitForm.get('max_export_read_bw')?.setValue(100);
+      component.rateLimitForm.get('max_export_read_bw_unit')?.setValue('MiB/s');
+      component.rateLimitForm.get('max_export_write_bw')?.setValue(200);
+      component.rateLimitForm.get('max_export_write_bw_unit')?.setValue('MiB/s');
       const result = component._getRateLimitArgs();
       expect(result.enable_qos).toBe(true);
       expect(result.qos_type).toBe('PerShare');
-      expect(result.max_export_read_bw).toBe(100);
-      expect(result.max_export_write_bw).toBe(100);
+      expect(result.max_export_read_bw).toBe(100 * 1024 * 1024);
+      expect(result.max_export_write_bw).toBe(200 * 1024 * 1024);
     });
 
     it('should return the correct rate limit args for PerClient', () => {
       component.qosTypeVal = 'PerClient';
       component.rateLimitForm.get('enable_qos')?.setValue(true);
       component.rateLimitForm.get('qos_type')?.setValue('PerClient');
-      component.rateLimitForm.get('max_client_read_bw')?.setValue('300MB/s');
-      component.rateLimitForm.get('max_client_write_bw')?.setValue('400MB/s');
-      jest.spyOn(FormatterService.prototype, 'toBytes').mockReturnValue(100);
+      component.rateLimitForm.get('max_client_read_bw')?.setValue(300);
+      component.rateLimitForm.get('max_client_read_bw_unit')?.setValue('KiB/s');
+      component.rateLimitForm.get('max_client_write_bw')?.setValue(400);
+      component.rateLimitForm.get('max_client_write_bw_unit')?.setValue('KiB/s');
       const result = component._getRateLimitArgs();
       expect(result.enable_qos).toBe(true);
       expect(result.qos_type).toBe('PerClient');
-      expect(result.max_client_read_bw).toBe(100);
-      expect(result.max_client_write_bw).toBe(100);
+      expect(result.max_client_read_bw).toBe(300 * 1024);
+      expect(result.max_client_write_bw).toBe(400 * 1024);
     });
 
     it('should return the correct rate limit args for PerSharePerClient', () => {
       component.qosTypeVal = 'PerShare_PerClient';
       component.rateLimitForm.get('enable_qos')?.setValue(true);
       component.rateLimitForm.get('qos_type')?.setValue('PerShare_PerClient');
-      component.rateLimitForm.get('max_export_read_bw')?.setValue('100MB/s');
-      component.rateLimitForm.get('max_export_write_bw')?.setValue('200MB/s');
-      component.rateLimitForm.get('max_client_read_bw')?.setValue('300MB/s');
-      component.rateLimitForm.get('max_client_write_bw')?.setValue('400MB/s');
-      jest.spyOn(FormatterService.prototype, 'toBytes').mockReturnValue(100);
+      component.rateLimitForm.get('max_export_read_bw')?.setValue(100);
+      component.rateLimitForm.get('max_export_read_bw_unit')?.setValue('GiB/s');
+      component.rateLimitForm.get('max_export_write_bw')?.setValue(200);
+      component.rateLimitForm.get('max_export_write_bw_unit')?.setValue('MiB/s');
+      component.rateLimitForm.get('max_client_read_bw')?.setValue(300);
+      component.rateLimitForm.get('max_client_read_bw_unit')?.setValue('KiB/s');
+      component.rateLimitForm.get('max_client_write_bw')?.setValue(400);
+      component.rateLimitForm.get('max_client_write_bw_unit')?.setValue('MiB/s');
       const result = component._getRateLimitArgs();
       expect(result.enable_qos).toBe(true);
       expect(result.qos_type).toBe('PerShare_PerClient');
-      expect(result.max_export_read_bw).toBe(100);
-      expect(result.max_export_write_bw).toBe(100);
-      expect(result.max_client_read_bw).toBe(100);
-      expect(result.max_client_write_bw).toBe(100);
+      expect(result.max_export_read_bw).toBe(100 * 1024 * 1024 * 1024);
+      expect(result.max_export_write_bw).toBe(200 * 1024 * 1024);
+      expect(result.max_client_read_bw).toBe(300 * 1024);
+      expect(result.max_client_write_bw).toBe(400 * 1024 * 1024);
+    });
+
+    it('should return defaults when QoS is disabled', () => {
+      component.rateLimitForm.get('enable_qos')?.setValue(false);
+      const result = component._getRateLimitArgs();
+      expect(result.enable_qos).toBe(false);
+      expect(result.max_export_read_bw).toBe(0);
+    });
+  });
+
+  describe('_getRateLimitOpsArgs', () => {
+    beforeEach(() => {
+      component.createForm();
+      component.qosTypeVal = 'PerShare';
+    });
+
+    it('should return IOPS args for PerShare using unified qos_type', () => {
+      component.rateLimitForm.get('enable_ops')?.setValue(true);
+      component.rateLimitForm.get('qos_type')?.setValue('PerShare');
+      component.rateLimitForm.get('max_export_iops')?.setValue(500);
+      const result = component._getRateLimitOpsArgs();
+      expect(result.enable_ops).toBe(true);
+      expect(result.qos_type).toBe('PerShare');
+      expect(result.max_export_iops).toBe(500);
+    });
+
+    it('should return IOPS args for PerClient using unified qos_type', () => {
+      component.qosTypeVal = 'PerClient';
+      component.rateLimitForm.get('enable_ops')?.setValue(true);
+      component.rateLimitForm.get('qos_type')?.setValue('PerClient');
+      component.rateLimitForm.get('max_client_iops')?.setValue(1000);
+      const result = component._getRateLimitOpsArgs();
+      expect(result.enable_ops).toBe(true);
+      expect(result.qos_type).toBe('PerClient');
+      expect(result.max_client_iops).toBe(1000);
+    });
+
+    it('should return defaults when IOPS is disabled', () => {
+      component.rateLimitForm.get('enable_ops')?.setValue(false);
+      const result = component._getRateLimitOpsArgs();
+      expect(result.enable_ops).toBe(false);
+      expect(result.max_export_iops).toBe(0);
+    });
+  });
+
+  describe('toggle defaults and recommended values', () => {
+    beforeEach(() => {
+      component.createForm();
+    });
+
+    it('should set PerShare and set empty values on bandwidth toggle on', () => {
+      expect(component.bwEnabled).toBe(false);
+      component.onBandwidthToggle();
+      expect(component.bwEnabled).toBe(true);
+      expect(component.rateLimitForm.get('qos_type')?.value).toBe(QOSType.PerShare);
+      expect(component.rateLimitForm.get('max_export_write_bw')?.value).toBeNull();
+      expect(component.rateLimitForm.get('max_export_read_bw')?.value).toBeNull();
+      expect(component.rateLimitForm.get('max_export_write_bw_unit')?.value).toBe('MiB/s');
+      expect(component.rateLimitForm.get('max_export_read_bw_unit')?.value).toBe('MiB/s');
+    });
+
+    it('should set PerShare and set empty value on IOPS toggle on', () => {
+      expect(component.iopsEnabled).toBe(false);
+      component.onIopsToggle();
+      expect(component.iopsEnabled).toBe(true);
+      expect(component.rateLimitForm.get('qos_type')?.value).toBe(QOSType.PerShare);
+      expect(component.rateLimitForm.get('max_export_iops')?.value).toBeNull();
+    });
+
+    it('should set empty client values when changing qos type to PerClient', () => {
+      component.onBandwidthToggle();
+      component.onIopsToggle();
+      component.registerQoSChange(QOSType.PerClient);
+      expect(component.rateLimitForm.get('max_client_write_bw')?.value).toBeNull();
+      expect(component.rateLimitForm.get('max_client_read_bw')?.value).toBeNull();
+      expect(component.rateLimitForm.get('max_client_iops')?.value).toBeNull();
     });
   });
 });

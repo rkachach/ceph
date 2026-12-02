@@ -13,7 +13,7 @@ import orchestrator
 from ceph.cephadm.license_utils import get_license_acceptance_key_value_entry_name
 from cephadm.registry import Registry
 from cephadm.serve import CephadmServe
-from cephadm.services.cephadmservice import CephadmDaemonDeploySpec
+from cephadm.services.cephadmservice import CephadmDaemonDeploySpec, DaemonDeployContext
 from cephadm.utils import (
     ceph_release_to_major,
     name_to_config_section,
@@ -35,7 +35,8 @@ from cephadm.utils import (
 from cephadm.ssh import HostConnectionError
 from orchestrator import OrchestratorError, DaemonDescription, DaemonDescriptionStatus, daemon_type_to_service
 from ceph.cephadm.version_entry import UpgradeStatus
-
+from ceph.deployment.service_spec import NvmeofServiceSpec
+from cephadm.services.nvmeof import NvmeofService
 from mgr_module import MonCommandFailed
 
 if TYPE_CHECKING:
@@ -360,6 +361,7 @@ class CephadmUpgrade:
         # report (``osds_in_crush_bucket``). Used so ok-to-stop ``known`` (cluster-wide)
         # cannot schedule OSDs outside the bucket.
         self._ok_to_upgrade_osds_in_crush_bucket: Optional[Set[str]] = None
+        self._nvmeof_disabled_daemons: Set[str] = set()
 
     def _pg_state_ok_for_upgrade(self, state: str) -> bool:
         # We treat any PG as ok if it contains active+clean and does not have
@@ -2152,6 +2154,8 @@ class CephadmUpgrade:
         selected_rgws_by_host: Dict[str, List[DaemonDescription]] = {}
         known_ok_to_stop: List[str] = []
         known_ok_to_upgrade: List[str] = []
+        nvmeof_upgrade_groups: Set[Tuple[str, str]] = set()
+        nvmeof_seen = False
         self._ok_to_upgrade_all_osds_upgraded = False
         for d_entry in need_upgrade:
             d = d_entry[0]
@@ -2240,6 +2244,27 @@ class CephadmUpgrade:
                         and not self._wait_for_ok_to_stop(d, known_ok_to_stop):
                     return False, to_upgrade
 
+            if d.daemon_type == 'nvmeof':
+                nvme_spec = self.mgr.spec_store.all_specs.get(
+                    d.service_name()
+                )
+                if not nvme_spec:
+                    logger.warning(
+                        'Upgrade: unable to find NVMe-oF service spec for %s; '
+                        'continuing upgrade without NVMe-oF group safety checks',
+                        d.name(),
+                    )
+                else:
+                    nvmeof_seen = True
+                    nvme_spec = cast(NvmeofServiceSpec, nvme_spec)
+                    group_key = (
+                        nvme_spec.pool,
+                        nvme_spec.group,
+                    )
+                    if group_key in nvmeof_upgrade_groups:
+                        continue
+                    nvmeof_upgrade_groups.add(group_key)
+
             if (
                 d.daemon_type == 'osd'
                 and self._upgrade_uses_ok_to_upgrade_for_osds()
@@ -2307,6 +2332,9 @@ class CephadmUpgrade:
                     continue  # do not break
                 break
 
+        if nvmeof_seen and not to_upgrade:
+            return False, to_upgrade
+
         return True, self._limit_gateway_upgrade_batch(to_upgrade)
 
     async def _redeploy_daemons_per_host(
@@ -2325,13 +2353,14 @@ class CephadmUpgrade:
             try:
                 svc_type = daemon_type_to_service(daemon_spec.daemon_type)
                 if daemon_spec.daemon_type != 'osd':
-                    daemon_spec = service_registry.get_service(svc_type).prepare_create(daemon_spec)
+                    daemon_spec = service_registry.get_service(svc_type).prepare_create(
+                        DaemonDeployContext(daemon_spec, self.mgr.spec_store.active_specs.get(daemon_spec.service_name)))
                     prepared_daemon_specs.append(daemon_spec)
                 else:
                     # for OSDs, we still need to update config, just not carry out the full
                     # prepare_create function
                     daemon_spec.final_config, daemon_spec.deps = self.mgr.osd_service.generate_config(
-                        daemon_spec)
+                        DaemonDeployContext(daemon_spec, self.mgr.spec_store.active_specs.get(daemon_spec.service_name)))
                     prepared_daemon_specs.append(daemon_spec)
                 if daemon_spec.daemon_type in CEPH_IMAGE_TYPES:
                     self.mgr._daemon_action_set_image(
@@ -2391,20 +2420,58 @@ class CephadmUpgrade:
         return [(host, successes, failures)
                 for host, (successes, failures) in results.items()]
 
+    def _parallel_upgrade_services(self) -> Set[str]:
+        """
+        Services (service types such as 'rgw', or full service names such as
+        'rgw.foo') listed in the comma-separated
+        mgr/cephadm/parallel_upgrade_services option.
+        """
+        s = str(self.mgr.parallel_upgrade_services or '')
+        return {e.strip() for e in s.split(',') if e.strip()}
+
+    def _upgrades_in_parallel(self, daemon: DaemonDescription, services: Set[str]) -> bool:
+        if not services:
+            return False
+        return (daemon.service_name() in services
+                or daemon_type_to_service(str(daemon.daemon_type)) in services)
+
+    async def _redeploy_daemons_unbatched(
+        self,
+        daemons: List[Tuple[DaemonDescription, bool]],
+        target_image: str
+    ) -> List[Tuple[str, Dict[str, str], Dict[str, str]]]:
+        futures = []
+        for host in self.mgr.cache.get_hosts():
+            daemons_to_upgrade = [d for d in daemons if d[0].hostname == host]
+            futures.append(self._redeploy_daemons_per_host(host, daemons_to_upgrade, target_image))
+        return await gather(*futures)
+
     async def _redeploy_daemons(
         self,
         daemons: List[Tuple[DaemonDescription, bool]],
         target_image: str
     ) -> List[Tuple[str, Dict[str, str], Dict[str, str]]]:
         max_concurrent = self.mgr.max_parallel_daemon_upgrades
-        if 0 < max_concurrent < len(daemons):
-            return await self._redeploy_daemons_in_batches(
-                daemons, target_image, max_concurrent)
-        futures = []
-        for host in self.mgr.cache.get_hosts():
-            daemons_to_upgrade = [d for d in daemons if d[0].hostname == host]
-            futures.append(self._redeploy_daemons_per_host(host, daemons_to_upgrade, target_image))
-        return await gather(*futures)
+        # Daemons of the services in mgr/cephadm/parallel_upgrade_services
+        # ignore max_parallel_daemon_upgrades and are always redeployed in parallel.
+        parallel_services = self._parallel_upgrade_services()
+        parallel_daemons = [d for d in daemons if self._upgrades_in_parallel(d[0], parallel_services)]
+        other_daemons = [d for d in daemons if not self._upgrades_in_parallel(d[0], parallel_services)]
+
+        if not parallel_daemons:
+            if 0 < max_concurrent < len(daemons):
+                return await self._redeploy_daemons_in_batches(
+                    daemons, target_image, max_concurrent)
+            return await self._redeploy_daemons_unbatched(daemons, target_image)
+
+        results = await self._redeploy_daemons_unbatched(parallel_daemons, target_image)
+        if other_daemons:
+            if 0 < max_concurrent < len(other_daemons):
+                results += await self._redeploy_daemons_in_batches(
+                    other_daemons, target_image, max_concurrent)
+            else:
+                results += await self._redeploy_daemons_unbatched(other_daemons, target_image)
+        return results
 
     def _maybe_set_cephx_allowed_ciphers(self) -> None:
         """Set auth_allowed_ciphers for mixed-version upgrade, unless already aes256k-only."""
@@ -2619,18 +2686,85 @@ class CephadmUpgrade:
                             msg, str(e)
                         )
 
-        for d_entry in to_upgrade:
-            if self.upgrade_state.remaining_count is not None and self.upgrade_state.remaining_count <= 0 and not d_entry[1]:
-                self.mgr.log.info(
-                    f'Hit upgrade limit of {self.upgrade_state.total_count}. Stopping upgrade')
-                return
-            daemon_spec = CephadmDaemonDeploySpec.from_daemon_description(d_entry[0])
+        nvmeof_service: Optional[NvmeofService] = None
+        filtered_to_upgrade: List[Tuple[DaemonDescription, bool]] = []
 
-            if daemon_spec.daemon_type in ['osd', 'mds'] and daemon_spec.name() in insecure_key_daemons:
-                # if _rotate_key fails fails it will mark the upgrade as
+        for d_entry in to_upgrade:
+            if (
+                self.upgrade_state.remaining_count is not None
+                and self.upgrade_state.remaining_count <= 0
+                and not d_entry[1]
+            ):
+                self.mgr.log.info(
+                    f'Hit upgrade limit of '
+                    f'{self.upgrade_state.total_count}. Stopping upgrade'
+                )
+                return
+
+            daemon = d_entry[0]
+            daemon_spec = CephadmDaemonDeploySpec.from_daemon_description(
+                daemon
+            )
+
+            if (
+                daemon_spec.daemon_type in ['osd', 'mds']
+                and daemon_spec.name() in insecure_key_daemons
+            ):
+                # if _rotate_key fails it will mark the upgrade as
                 # failed and return False. Otherwise returns True
                 if not _rotate_key(daemon_spec):
                     return
+
+            if daemon_spec.daemon_type == 'nvmeof':
+                nvmeof_service = cast(
+                    NvmeofService,
+                    service_registry.get_service(
+                        daemon_type_to_service('nvmeof')
+                    ),
+                )
+
+                gateway_disabled = (
+                    daemon_spec.name()
+                    in self._nvmeof_disabled_daemons
+                )
+
+                # Only ask MON to stop a gateway which is currently
+                # running. An already-down gateway must remain repairable.
+                #
+                # If this gateway was disabled by a previous failed
+                # redeploy attempt, don't disable it again.
+                if (
+                    daemon.status == DaemonDescriptionStatus.running
+                    and not gateway_disabled
+                    and self.mgr.spec_store.all_specs.get(
+                        daemon.service_name()
+                    )
+                ):
+                    result, gateway_disabled = (
+                        nvmeof_service.check_and_disable_gateway(
+                            daemon
+                        )
+                    )
+
+                    if result.retval:
+                        logger.info(
+                            'Upgrade: %s is not safe to stop: %s',
+                            daemon.name(),
+                            result.stderr,
+                        )
+                        continue
+
+                    if gateway_disabled:
+                        self._nvmeof_disabled_daemons.add(
+                            daemon_spec.name()
+                        )
+
+            filtered_to_upgrade.append(d_entry)
+
+        to_upgrade = filtered_to_upgrade
+
+        if not to_upgrade:
+            return
 
         daemons_to_upgrade_names = [f'{d.daemon_type}.{d.daemon_id}' for d in [t[0] for t in to_upgrade]]
         if daemons_to_upgrade_names:
@@ -2650,6 +2784,41 @@ class CephadmUpgrade:
         # }
         failures: Dict[str, Dict[str, str]] = {r[0]: r[2] for r in results if r[2]}
         successes: Dict[str, Dict[str, str]] = {r[0]: r[1] for r in results if r[1]}
+        if nvmeof_service is not None:
+            for daemon, redeploy_only in to_upgrade:
+                if (
+                    daemon.daemon_type != 'nvmeof'
+                    or daemon.name() not in self._nvmeof_disabled_daemons
+                ):
+                    continue
+
+                assert daemon.hostname is not None
+
+                if daemon.name() not in successes.get(daemon.hostname, {}):
+                    continue
+
+                enable_result = nvmeof_service.enable_gateway(
+                    daemon
+                )
+
+                if enable_result.retval:
+                    action = 'redeploy' if redeploy_only else 'upgrade'
+                    failures.setdefault(daemon.hostname, {})[
+                        daemon.name()
+                    ] = (
+                        f'Failed to re-enable NVMe-oF gateway '
+                        f'{daemon.name()} after {action}: '
+                        f'{enable_result.stderr}'
+                    )
+                    successes[daemon.hostname].pop(
+                        daemon.name(),
+                        None,
+                    )
+                    continue
+
+                self._nvmeof_disabled_daemons.discard(
+                    daemon.name()
+                )
         success_count = 0
         if self.upgrade_state.remaining_count is not None:
             counted_daemon_names = {d[0].name() for d in counted_daemons}
@@ -3218,13 +3387,18 @@ class CephadmUpgrade:
                     ceph_daemons = [d for d in self.mgr.cache.get_daemons() if d.daemon_type in CEPH_IMAGE_TYPES]
                     _, n1, n2, __ = self._detect_need_upgrade(ceph_daemons, target_digests, target_image)
                     if not n1 and not n2:
-                        # no ceph daemons need upgrade
-                        need_upgrade_names = [d[0].name() for d in need_upgrade] + \
-                            [d[0].name() for d in need_upgrade_deployer]
-                        dds = [d for d in self.mgr.cache.get_daemons_by_daemon_type(
-                            daemon_type) if d.name() not in need_upgrade_names]
-                        _, ___, n2, ____ = self._detect_need_upgrade(dds, target_digests, target_image)
-                        need_upgrade_deployer += n2
+                        # no ceph daemons need upgrade.
+                        # Types selectable via --daemon-types (nvmeof) are already in
+                        # daemons_of_type, which honours the upgrade filters, reading
+                        # the cache here would redeploy them cluster wide. The rest
+                        # can never be filtered, so they come from the cache.
+                        if daemon_type not in SUPPORTED_UPGRADE_DAEMON_TYPE_FILTER_TYPES:
+                            need_upgrade_names = [d[0].name() for d in need_upgrade] + \
+                                [d[0].name() for d in need_upgrade_deployer]
+                            dds = [d for d in self.mgr.cache.get_daemons_by_daemon_type(
+                                daemon_type) if d.name() not in need_upgrade_names]
+                            _, ___, n2, ____ = self._detect_need_upgrade(dds, target_digests, target_image)
+                            need_upgrade_deployer += n2
                     else:
                         # don't upgrade if ceph image daemons are not yet fully upgraded.
                         need_upgrade_deployer = []

@@ -7,6 +7,7 @@ import socket
 import string
 import time
 from abc import ABCMeta, abstractmethod
+from dataclasses import dataclass
 import ipaddress
 from urllib.parse import urlparse
 from typing import TYPE_CHECKING, List, Callable, TypeVar, \
@@ -304,6 +305,12 @@ class CephadmDaemonDeploySpec:
         return []
 
 
+@dataclass
+class DaemonDeployContext:
+    daemon_spec: CephadmDaemonDeploySpec
+    service_spec: Optional[ServiceSpec] = None
+
+
 class CephadmService(metaclass=ABCMeta):
     """
     Base class for service types. Often providing a create() and config() fn.
@@ -311,6 +318,24 @@ class CephadmService(metaclass=ABCMeta):
 
     @property
     def needs_monitoring(self) -> bool:
+        return False
+
+    def should_parallelize_action(
+        self,
+        dd: DaemonDescription,
+        spec: Optional[ServiceSpec],
+        curr_deps: List[str],
+        last_deps: List[str],
+        action: str = '',
+    ) -> bool:
+        """Determines whether daemon actions (redeploy, reconfig, restart, start, stop)
+        for this service should be executed in parallel host batches or serially.
+
+        The parallel path only runs prepare_create + CephadmServe._create_daemon
+        (redeploy/reconfig) or `cephadm unit` (start/stop/restart). Currently it does not
+        replicate the special handling of CephadmOrchestrator._daemon_action
+        (image override, mgr failover, mon network change, OSD config generation),
+        so services that need it will need handling."""
         return False
 
     @property
@@ -354,6 +379,14 @@ class CephadmService(metaclass=ABCMeta):
         pass
 
     @classmethod
+    def _include_tls_dependencies(
+        cls,
+        spec: Optional[ServiceSpec],
+        daemon_type: Optional[str] = None,
+    ) -> bool:
+        return bool(spec and getattr(spec, 'ssl', False))
+
+    @classmethod
     def get_dependencies(
         cls,
         mgr: "CephadmOrchestrator",
@@ -361,12 +394,20 @@ class CephadmService(metaclass=ABCMeta):
         daemon_type: Optional[str] = None,
         hostname: Optional[str] = None
     ) -> List[str]:
+        """Return the complete dependency set.
 
-        ssl_enabled = getattr(spec, 'ssl', False)
-        if not spec or not ssl_enabled:
-            return []
+        This is the public entry point for dependency calculation. It combines
+        common dependencies with the service-specific dependencies returned by
+        ``_get_service_dependencies()``.
+        """
+        deps = cls._get_service_dependencies(mgr, spec, daemon_type, hostname)
 
-        deps = []
+        if spec is None:
+            return sorted(deps)
+
+        if not cls._include_tls_dependencies(spec, daemon_type):
+            return sorted(deps)
+
         cert_source = getattr(spec, 'certificate_source', None)
         if cert_source:
             deps.append(f'certificate_source: {cert_source}')
@@ -379,16 +420,32 @@ class CephadmService(metaclass=ABCMeta):
         return sorted(deps)
 
     @classmethod
+    def _get_service_dependencies(
+        cls,
+        mgr: "CephadmOrchestrator",
+        spec: Optional[ServiceSpec] = None,
+        daemon_type: Optional[str] = None,
+        hostname: Optional[str] = None,
+    ) -> List[str]:
+        """Return service-specific dependencies.
+
+        Services should override this hook rather than ``get_dependencies`` so
+        common dependencies are always included.
+        """
+        return []
+
+    @classmethod
     def sorted_dependencies(
         cls,
         mgr: "CephadmOrchestrator",
         spec: Optional[ServiceSpec] = None,
         daemon_type: Optional[str] = None,
+        hostname: Optional[str] = None,
     ) -> List[str]:
         """A version of get_dependencies that guarantees that the returned
         list is in sorted order.
         """
-        return sorted(cls.get_dependencies(mgr, spec, daemon_type))
+        return sorted(cls.get_dependencies(mgr, spec, daemon_type, hostname))
 
     def __init__(self, mgr: "CephadmOrchestrator"):
         self.mgr: "CephadmOrchestrator" = mgr
@@ -752,12 +809,19 @@ class CephadmService(metaclass=ABCMeta):
         if cert_source != CertificateSource.CEPHADM_SIGNED.value:
             self.mgr.cert_mgr.try_rm_self_signed_cert_key_pair(svc_name, host)
 
-    def prepare_create(self, daemon_spec: CephadmDaemonDeploySpec) -> CephadmDaemonDeploySpec:
+    def prepare_create(
+            self,
+            deploy_ctx: DaemonDeployContext,
+    ) -> CephadmDaemonDeploySpec:
+        daemon_spec = deploy_ctx.daemon_spec
         self.prepare_certificates(daemon_spec)
-        daemon_spec.final_config, daemon_spec.deps = self.generate_config(daemon_spec)
+        daemon_spec.final_config, daemon_spec.deps = self.generate_config(deploy_ctx)
         return daemon_spec
 
-    def generate_config(self, daemon_spec: CephadmDaemonDeploySpec) -> Tuple[Dict[str, Any], List[str]]:
+    def generate_config(
+            self,
+            deploy_ctx: DaemonDeployContext,
+    ) -> Tuple[Dict[str, Any], List[str]]:
         raise NotImplementedError()
 
     def config(self, spec: ServiceSpec) -> None:
@@ -1128,8 +1192,12 @@ class CephadmService(metaclass=ABCMeta):
 
 class CephService(CephadmService):
 
-    def generate_config(self, daemon_spec: CephadmDaemonDeploySpec) -> Tuple[Dict[str, Any], List[str]]:
-        # Ceph.daemons (mon, mgr, mds, osd, etc)
+    def generate_config(
+            self,
+            deploy_ctx: DaemonDeployContext,
+    ) -> Tuple[Dict[str, Any], List[str]]:
+        daemon_spec = deploy_ctx.daemon_spec
+        spec = deploy_ctx.service_spec
         cephadm_config = self.get_config_and_keyring(
             daemon_spec.daemon_type,
             daemon_spec.daemon_id,
@@ -1140,7 +1208,8 @@ class CephService(CephadmService):
         if daemon_spec.config_get_files():
             cephadm_config.update({'files': daemon_spec.config_get_files()})
 
-        return cephadm_config, []
+        return cephadm_config, self.get_dependencies(
+            self.mgr, spec, daemon_spec.daemon_type)
 
     def post_remove(self, daemon: DaemonDescription, is_failed_deploy: bool) -> None:
         super().post_remove(daemon, is_failed_deploy=is_failed_deploy)
@@ -1195,10 +1264,14 @@ class CephService(CephadmService):
 class MonService(CephService):
     TYPE = 'mon'
 
-    def prepare_create(self, daemon_spec: CephadmDaemonDeploySpec) -> CephadmDaemonDeploySpec:
+    def prepare_create(
+            self,
+            deploy_ctx: DaemonDeployContext,
+    ) -> CephadmDaemonDeploySpec:
         """
         Create a new monitor on the given host.
         """
+        daemon_spec = deploy_ctx.daemon_spec
         assert self.TYPE == daemon_spec.daemon_type
         name, _, network = daemon_spec.daemon_id, daemon_spec.host, daemon_spec.network
 
@@ -1241,7 +1314,7 @@ class MonService(CephService):
         daemon_spec.ceph_conf = extra_config
         daemon_spec.keyring = keyring
 
-        daemon_spec.final_config, daemon_spec.deps = self.generate_config(daemon_spec)
+        daemon_spec.final_config, daemon_spec.deps = self.generate_config(deploy_ctx)
 
         return daemon_spec
 
@@ -1294,8 +1367,12 @@ class MonService(CephService):
         # super().post_remove(daemon)
         pass
 
-    def generate_config(self, daemon_spec: CephadmDaemonDeploySpec) -> Tuple[Dict[str, Any], List[str]]:
-        daemon_spec.final_config, daemon_spec.deps = super().generate_config(daemon_spec)
+    def generate_config(
+            self,
+            deploy_ctx: DaemonDeployContext,
+    ) -> Tuple[Dict[str, Any], List[str]]:
+        daemon_spec = deploy_ctx.daemon_spec
+        daemon_spec.final_config, daemon_spec.deps = super().generate_config(deploy_ctx)
 
         # realistically, we expect there to always be a mon spec
         # in a real deployment, but the way teuthology deploys some daemons
@@ -1371,10 +1448,14 @@ class MgrService(CephService):
             # are not a concern.
             return True
 
-    def prepare_create(self, daemon_spec: CephadmDaemonDeploySpec) -> CephadmDaemonDeploySpec:
+    def prepare_create(
+            self,
+            deploy_ctx: DaemonDeployContext,
+    ) -> CephadmDaemonDeploySpec:
         """
         Create a new manager instance on a host.
         """
+        daemon_spec = deploy_ctx.daemon_spec
         assert self.TYPE == daemon_spec.daemon_type
         mgr_id, _ = daemon_spec.daemon_id, daemon_spec.host
 
@@ -1408,7 +1489,7 @@ class MgrService(CephService):
         daemon_spec.ports = ports + [self.mgr.service_discovery_port]
         daemon_spec.keyring = keyring
 
-        daemon_spec.final_config, daemon_spec.deps = self.generate_config(daemon_spec)
+        daemon_spec.final_config, daemon_spec.deps = self.generate_config(deploy_ctx)
 
         return daemon_spec
 
@@ -1497,7 +1578,11 @@ class MdsService(CephService):
             'value': spec.service_id,
         })
 
-    def prepare_create(self, daemon_spec: CephadmDaemonDeploySpec) -> CephadmDaemonDeploySpec:
+    def prepare_create(
+            self,
+            deploy_ctx: DaemonDeployContext,
+    ) -> CephadmDaemonDeploySpec:
+        daemon_spec = deploy_ctx.daemon_spec
         assert self.TYPE == daemon_spec.daemon_type
         mds_id, _ = daemon_spec.daemon_id, daemon_spec.host
 
@@ -1508,7 +1593,7 @@ class MdsService(CephService):
                                               'mds', 'allow'])
         daemon_spec.keyring = keyring
 
-        daemon_spec.final_config, daemon_spec.deps = self.generate_config(daemon_spec)
+        daemon_spec.final_config, daemon_spec.deps = self.generate_config(deploy_ctx)
 
         return daemon_spec
 
@@ -1539,6 +1624,13 @@ class MdsService(CephService):
 class RgwService(CephService):
     TYPE = 'rgw'
 
+    @classmethod
+    def _include_tls_dependencies(
+            cls,
+            spec: Optional[ServiceSpec],
+            daemon_type: Optional[str] = None) -> bool:
+        return daemon_type in (None, 'rgw') and super()._include_tls_dependencies(spec, daemon_type)
+
     def allow_colo(self) -> bool:
         return True
 
@@ -1562,10 +1654,13 @@ class RgwService(CephService):
         return step
 
     @classmethod
-    def get_dependencies(cls, mgr: "CephadmOrchestrator",
-                         spec: Optional[ServiceSpec] = None,
-                         daemon_type: Optional[str] = None,
-                         hostname: Optional[str] = None) -> List[str]:
+    def _get_service_dependencies(
+        cls,
+        mgr: "CephadmOrchestrator",
+        spec: Optional[ServiceSpec] = None,
+        daemon_type: Optional[str] = None,
+        hostname: Optional[str] = None,
+    ) -> List[str]:
 
         if daemon_type == 'haproxy':
             # haproxy concentrator daemon. Deps are rgw daemons deployed on the same host
@@ -1635,8 +1730,7 @@ class RgwService(CephService):
             if elected:
                 deps.append(f'metrics_push_elected:{elected}')
 
-        parent_deps = super().get_dependencies(mgr, spec, daemon_type)
-        return sorted(deps + parent_deps)
+        return sorted(deps)
 
     def per_host_daemon_type(self, spec: Optional[ServiceSpec] = None) -> Optional[str]:
         if spec:
@@ -1757,7 +1851,11 @@ class RgwService(CephService):
             cache_path=cache_path,
         )
 
-    def prepare_create(self, daemon_spec: CephadmDaemonDeploySpec) -> CephadmDaemonDeploySpec:
+    def prepare_create(
+            self,
+            deploy_ctx: DaemonDeployContext,
+    ) -> CephadmDaemonDeploySpec:
+        daemon_spec = deploy_ctx.daemon_spec
         if self.is_concentrator_daemon_spec(daemon_spec):
             return self.concentrator_prepare_create(daemon_spec)
 
@@ -1765,6 +1863,7 @@ class RgwService(CephService):
         super().prepare_certificates(daemon_spec)
         rgw_id, _ = daemon_spec.daemon_id, daemon_spec.host
         spec = cast(RGWSpec, self.mgr.spec_store[daemon_spec.service_name].spec)
+        deploy_ctx.service_spec = spec
 
         keyring = self.get_keyring(rgw_id)
 
@@ -1930,7 +2029,7 @@ class RgwService(CephService):
             })
 
         daemon_spec.keyring = keyring
-        daemon_spec.final_config, daemon_spec.deps = self.generate_config(daemon_spec)
+        daemon_spec.final_config, daemon_spec.deps = self.generate_config(deploy_ctx)
 
         d3n_cache = daemon_spec.final_config.get('d3n_cache')
 
@@ -2258,9 +2357,14 @@ class RgwService(CephService):
     def config_dashboard(self, daemon_descrs: List[DaemonDescription]) -> None:
         self.mgr.trigger_connect_dashboard_rgw()
 
-    def generate_config(self, daemon_spec: CephadmDaemonDeploySpec) -> Tuple[Dict[str, Any], List[str]]:
+    def generate_config(
+            self,
+            deploy_ctx: DaemonDeployContext,
+    ) -> Tuple[Dict[str, Any], List[str]]:
+        daemon_spec = deploy_ctx.daemon_spec
         svc_spec = cast(RGWSpec, self.mgr.spec_store[daemon_spec.service_name].spec)
-        config, parent_deps = super().generate_config(daemon_spec)
+        deploy_ctx.service_spec = svc_spec
+        config, deps = super().generate_config(deploy_ctx)
 
         if hasattr(svc_spec, 'rgw_exit_timeout_secs') and svc_spec.rgw_exit_timeout_secs:
             config['rgw_exit_timeout_secs'] = svc_spec.rgw_exit_timeout_secs
@@ -2272,8 +2376,7 @@ class RgwService(CephService):
         if d3n_cache:
             config['d3n_cache'] = d3n_cache.to_json()
 
-        rgw_deps = parent_deps + self.get_dependencies(self.mgr, svc_spec)
-        return config, rgw_deps
+        return config, deps
 
     def get_active_ports(self, service_name: str) -> List[int]:
         """
@@ -2316,7 +2419,11 @@ class RbdMirrorService(CephService):
     def allow_colo(self) -> bool:
         return True
 
-    def prepare_create(self, daemon_spec: CephadmDaemonDeploySpec) -> CephadmDaemonDeploySpec:
+    def prepare_create(
+            self,
+            deploy_ctx: DaemonDeployContext,
+    ) -> CephadmDaemonDeploySpec:
+        daemon_spec = deploy_ctx.daemon_spec
         assert self.TYPE == daemon_spec.daemon_type
         daemon_id, _ = daemon_spec.daemon_id, daemon_spec.host
 
@@ -2326,7 +2433,7 @@ class RbdMirrorService(CephService):
 
         daemon_spec.keyring = keyring
 
-        daemon_spec.final_config, daemon_spec.deps = self.generate_config(daemon_spec)
+        daemon_spec.final_config, daemon_spec.deps = self.generate_config(deploy_ctx)
 
         return daemon_spec
 
@@ -2348,7 +2455,11 @@ class RbdMirrorService(CephService):
 class CrashService(CephService):
     TYPE = 'crash'
 
-    def prepare_create(self, daemon_spec: CephadmDaemonDeploySpec) -> CephadmDaemonDeploySpec:
+    def prepare_create(
+            self,
+            deploy_ctx: DaemonDeployContext,
+    ) -> CephadmDaemonDeploySpec:
+        daemon_spec = deploy_ctx.daemon_spec
         assert self.TYPE == daemon_spec.daemon_type
         daemon_id, host = daemon_spec.daemon_id, daemon_spec.host
 
@@ -2358,7 +2469,7 @@ class CrashService(CephService):
 
         daemon_spec.keyring = keyring
 
-        daemon_spec.final_config, daemon_spec.deps = self.generate_config(daemon_spec)
+        daemon_spec.final_config, daemon_spec.deps = self.generate_config(deploy_ctx)
 
         return daemon_spec
 
@@ -2373,19 +2484,27 @@ class CephExporterService(CephService):
         return True
 
     @classmethod
-    def get_dependencies(cls, mgr: "CephadmOrchestrator",
-                         spec: Optional[ServiceSpec] = None,
-                         daemon_type: Optional[str] = None,
-                         hostname: Optional[str] = None) -> List[str]:
+    def _get_service_dependencies(
+        cls,
+        mgr: "CephadmOrchestrator",
+        spec: Optional[ServiceSpec] = None,
+        daemon_type: Optional[str] = None,
+        hostname: Optional[str] = None
+    ) -> List[str]:
 
         deps = [f'secure_monitoring_stack:{mgr.secure_monitoring_stack}']
         deps += mgr.cache.get_daemons_by_types(['mgmt-gateway'])
         return sorted(deps)
 
-    def prepare_create(self, daemon_spec: CephadmDaemonDeploySpec) -> CephadmDaemonDeploySpec:
+    def prepare_create(
+            self,
+            deploy_ctx: DaemonDeployContext,
+    ) -> CephadmDaemonDeploySpec:
+        daemon_spec = deploy_ctx.daemon_spec
         assert self.TYPE == daemon_spec.daemon_type
         super().prepare_certificates(daemon_spec)
         spec = cast(CephExporterSpec, self.mgr.spec_store[daemon_spec.service_name].spec)
+        deploy_ctx.service_spec = spec
         keyring = self.get_keyring_with_caps(self.get_auth_entity(daemon_spec.daemon_id),
                                              ['mon', 'profile ceph-exporter',
                                               'mon', 'allow r',
@@ -2411,9 +2530,8 @@ class CephExporterService(CephService):
             }
 
         daemon_spec.keyring = keyring
-        daemon_spec.final_config, daemon_spec.deps = self.generate_config(daemon_spec)
+        daemon_spec.final_config, daemon_spec.deps = self.generate_config(deploy_ctx)
         daemon_spec.final_config = merge_dicts(daemon_spec.final_config, exporter_config)
-        daemon_spec.deps = self.get_dependencies(self.mgr)
 
         return daemon_spec
 
@@ -2451,7 +2569,11 @@ class CephfsMirrorService(CephService):
             # we shouldn't get here (mon will tell the mgr to respawn), but no
             # harm done if we do.
 
-    def prepare_create(self, daemon_spec: CephadmDaemonDeploySpec) -> CephadmDaemonDeploySpec:
+    def prepare_create(
+            self,
+            deploy_ctx: DaemonDeployContext,
+    ) -> CephadmDaemonDeploySpec:
+        daemon_spec = deploy_ctx.daemon_spec
         assert self.TYPE == daemon_spec.daemon_type
 
         ret, keyring, err = self.mgr.check_mon_command({
@@ -2464,7 +2586,7 @@ class CephfsMirrorService(CephService):
         })
 
         daemon_spec.keyring = keyring
-        daemon_spec.final_config, daemon_spec.deps = self.generate_config(daemon_spec)
+        daemon_spec.final_config, daemon_spec.deps = self.generate_config(deploy_ctx)
         return daemon_spec
 
 
@@ -2477,10 +2599,20 @@ class CephadmAgent(CephService):
         return mgr.get_container_image('osd') or ''
 
     @classmethod
-    def get_dependencies(cls, mgr: "CephadmOrchestrator",
-                         spec: Optional[ServiceSpec] = None,
-                         daemon_type: Optional[str] = None,
-                         hostname: Optional[str] = None) -> List[str]:
+    def _get_service_dependencies(
+        cls,
+        mgr: "CephadmOrchestrator",
+        spec: Optional[ServiceSpec] = None,
+        daemon_type: Optional[str] = None,
+        hostname: Optional[str] = None,
+    ) -> List[str]:
+        """Return service-specific dependencies.
+
+        Protected override hook for subclasses to provide dependencies specific to
+        the service. This method should not be called directly; callers should use
+        ``get_dependencies()``, which is the public entry point and computes the
+        complete dependency set.
+        """
         agent = mgr.http_server.agent
         container_image = cls._get_ceph_volume_image(mgr)
         return sorted(
@@ -2493,9 +2625,13 @@ class CephadmAgent(CephService):
             ]
         )
 
-    def prepare_create(self, daemon_spec: CephadmDaemonDeploySpec) -> CephadmDaemonDeploySpec:
+    def prepare_create(
+            self,
+            deploy_ctx: DaemonDeployContext,
+    ) -> CephadmDaemonDeploySpec:
+        daemon_spec = deploy_ctx.daemon_spec
         assert self.TYPE == daemon_spec.daemon_type
-        super().prepare_create(daemon_spec)
+        super().prepare_create(deploy_ctx)
         daemon_id, host = daemon_spec.daemon_id, daemon_spec.host
         daemon_spec.ports = [self.mgr.agent_starting_port]
 
@@ -2506,11 +2642,16 @@ class CephadmAgent(CephService):
         daemon_spec.keyring = keyring
         self.mgr.agent_cache.agent_keys[host] = keyring
 
-        daemon_spec.final_config, daemon_spec.deps = self.generate_config(daemon_spec)
+        daemon_spec.final_config, daemon_spec.deps = self.generate_config(deploy_ctx)
 
         return daemon_spec
 
-    def generate_config(self, daemon_spec: CephadmDaemonDeploySpec) -> Tuple[Dict[str, Any], List[str]]:
+    def generate_config(
+            self,
+            deploy_ctx: DaemonDeployContext,
+    ) -> Tuple[Dict[str, Any], List[str]]:
+        daemon_spec = deploy_ctx.daemon_spec
+        spec = deploy_ctx.service_spec
         agent = self.mgr.http_server.agent
         try:
             assert agent
@@ -2537,7 +2678,8 @@ class CephadmAgent(CephService):
             'listener.key': tls_creds.key,
         }
 
-        return config, self.get_dependencies(self.mgr)
+        return config, self.get_dependencies(
+            self.mgr, spec, daemon_spec.daemon_type)
 
 
 def next_action_for_mgmt_stack_service(

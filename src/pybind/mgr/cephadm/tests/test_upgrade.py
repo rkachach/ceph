@@ -1,10 +1,11 @@
 import json
 import logging
+import errno
 from unittest import mock
 
 import pytest
 
-from ceph.deployment.service_spec import PlacementSpec, ServiceSpec
+from ceph.deployment.service_spec import PlacementSpec, ServiceSpec, NvmeofServiceSpec
 from cephadm import CephadmOrchestrator
 from cephadm.upgrade import (
     CephadmUpgrade,
@@ -16,7 +17,7 @@ from cephadm.upgrade import (
 )
 from cephadm.ssh import HostConnectionError
 from mgr_module import MonCommandFailed
-from orchestrator import OrchestratorError, DaemonDescription, HostSpec, daemon_type_to_service
+from orchestrator import OrchestratorError, DaemonDescription, DaemonDescriptionStatus, HostSpec, daemon_type_to_service
 from cephadm.utils import (
     ContainerInspectInfo,
     allowed_ciphers_are_aes256k_only,
@@ -184,6 +185,47 @@ def test_upgrade_start_offline_hosts(cephadm_module: CephadmOrchestrator):
         with with_host(cephadm_module, 'test2'):
             cephadm_module.offline_hosts = set(['test2'])
             with pytest.raises(OrchestratorError, match=r"Upgrade aborted - Some host\(s\) are currently offline: {'test2'}"):
+                cephadm_module.upgrade_start('image_id', None)
+            cephadm_module.offline_hosts = set([])  # so remove_host doesn't fail when leaving the with_host block
+
+
+def _fail_check_valid_addr_and_mark_offline(cephadm_module: CephadmOrchestrator):
+    """Simulate SSH failure in _check_valid_addr that poisons offline_hosts."""
+    def fail_check(host: str, addr: str) -> str:
+        cephadm_module.offline_hosts.add(host)
+        raise OrchestratorError(f"Can't communicate with remote host `{addr}`")
+    return fail_check
+
+
+@mock.patch("cephadm.serve.CephadmServe._run_cephadm", _run_cephadm('{}'))
+def test_upgrade_start_not_blocked_by_phantom_offline_host_from_failed_add(cephadm_module: CephadmOrchestrator):
+    with with_host(cephadm_module, 'test'):
+        with with_host(cephadm_module, 'test2'):
+            with with_service(cephadm_module, ServiceSpec('mgr', placement=PlacementSpec(count=2)), status_running=True):
+                with mock.patch.object(cephadm_module, '_check_valid_addr',
+                                       side_effect=_fail_check_valid_addr_and_mark_offline(cephadm_module)):
+                    with pytest.raises(OrchestratorError, match=r"Can't communicate with remote host"):
+                        cephadm_module._add_host(HostSpec('phantom-node', '192.168.110.113'))
+                assert 'phantom-node' not in cephadm_module.inventory
+                assert 'phantom-node' not in cephadm_module.offline_hosts
+                assert wait(cephadm_module, cephadm_module.upgrade_start(
+                    'image_id', None)) == 'Initiating upgrade to image_id'
+
+
+@mock.patch("cephadm.serve.CephadmServe._run_cephadm", _run_cephadm('{}'))
+def test_upgrade_start_still_blocked_when_existing_host_add_fails(cephadm_module: CephadmOrchestrator):
+    with with_host(cephadm_module, 'test'):
+        with with_host(cephadm_module, 'test2'):
+            with mock.patch.object(cephadm_module, '_check_valid_addr',
+                                   side_effect=_fail_check_valid_addr_and_mark_offline(cephadm_module)):
+                # Re-add with a different addr than with_host's default ('1::4')
+                # so addr_changed is True, exercising the ssh.reset_con() branch
+                # in the _add_host except block alongside the offline_hosts logic.
+                with pytest.raises(OrchestratorError, match=r"Can't communicate with remote host"):
+                    cephadm_module._add_host(HostSpec('test2', '2::5'))
+            assert 'test2' in cephadm_module.inventory
+            assert 'test2' in cephadm_module.offline_hosts
+            with pytest.raises(OrchestratorError, match=r"Upgrade aborted - Some host\(s\) are currently offline:"):
                 cephadm_module.upgrade_start('image_id', None)
             cephadm_module.offline_hosts = set([])  # so remove_host doesn't fail when leaving the with_host block
 
@@ -416,6 +458,36 @@ def test_redeploy_daemons_in_batches(cephadm_module: CephadmOrchestrator):
         ('host1', {'crash.0': 'ok', 'crash.1': 'ok'}, {}),
         ('host2', {'crash.2': 'ok', 'crash.3': 'ok'}, {}),
     ]
+
+
+@mock.patch("cephadm.serve.CephadmServe._run_cephadm", _run_cephadm('{}'))
+@pytest.mark.parametrize("parallel_services", ['rgw', 'rgw.foo', ' rgw , mon '])
+def test_redeploy_daemons_parallel_upgrade_services(
+        parallel_services: str, cephadm_module: CephadmOrchestrator):
+    cephadm_module.cache.prime_empty_host('host1')
+    cephadm_module.cache.prime_empty_host('host2')
+    # default of 1: sequential, except for the listed services
+    assert cephadm_module.max_parallel_daemon_upgrades == 1
+    cephadm_module.parallel_upgrade_services = parallel_services
+    to_upgrade = _redeploy_entries('rgw.foo.0', 'rgw.foo.1', 'crash.2', 'crash.3')
+
+    with mock.patch.object(
+        cephadm_module.upgrade,
+        '_redeploy_daemons_per_host',
+        side_effect=_per_host_success,
+    ) as per_host:
+        results = cephadm_module.wait_async(
+            cephadm_module.upgrade._redeploy_daemons(to_upgrade, 'target_image'))
+
+    calls = [(c.args[0], [d[0].name() for d in c.args[1]])
+             for c in per_host.call_args_list]
+    # the rgw daemons go out together, the crash daemons one by one
+    assert ('host1', ['rgw.foo.0', 'rgw.foo.1']) in calls
+    assert ('host2', ['crash.2']) in calls
+    assert ('host2', ['crash.3']) in calls
+    assert ('host2', ['crash.2', 'crash.3']) not in calls
+    names = {n for r in results for n in r[1]}
+    assert names == {'rgw.foo.0', 'rgw.foo.1', 'crash.2', 'crash.3'}
 
 
 @mock.patch("cephadm.serve.CephadmServe._run_cephadm", _run_cephadm('{}'))
@@ -1872,6 +1944,101 @@ def test_do_upgrade_gateway_batch_with_upgrade_filters(
     assert [d[0].name() for d in batches[0]] == expected
 
 
+@pytest.mark.parametrize(
+    "daemon_types,services,hosts,expected",
+    [
+        # --daemon-types without nvmeof: the nvmeof gateways belong to a later
+        # staggered pass and must be left alone
+        (['ceph-exporter'], None, None, []),
+        # --services on the exporter service only: same thing
+        (None, ['ceph-exporter.svc1'], None, []),
+        # --daemon-types nvmeof: this is the pass that owns them
+        (['nvmeof'], None, None,
+         ['nvmeof.svc1.host1.abcdef', 'nvmeof.svc1.host2.abcdef']),
+        # --daemon-types nvmeof --hosts host1: only the gateway on host1
+        (['nvmeof'], None, ['host1'], ['nvmeof.svc1.host1.abcdef']),
+    ]
+)
+@mock.patch.object(CephadmUpgrade, '_upgrade_daemons')
+@mock.patch.object(CephadmUpgrade, '_handle_need_upgrade_self')
+@mock.patch.object(CephadmUpgrade, '_set_container_images')
+@mock.patch.object(CephadmUpgrade, '_complete_osd_upgrade')
+@mock.patch.object(CephadmUpgrade, '_complete_mds_upgrade')
+@mock.patch.object(CephadmUpgrade, '_update_upgrade_progress')
+@mock.patch.object(CephadmUpgrade, 'get_distinct_container_image_settings', return_value={})
+@mock.patch("cephadm.module.CephadmOrchestrator.lookup_release_name", return_value='tentacle')
+@mock.patch("cephadm.module.CephadmOrchestrator.check_mon_command", return_value=(0, '{}', ''))
+@mock.patch("cephadm.module.CephadmOrchestrator.set_container_image")
+@mock.patch("cephadm.module.CephadmOrchestrator.get_active_mgr_digests")
+@mock.patch("cephadm.module.CephadmOrchestrator.get", return_value={
+    'min_mon_release': 19,
+    'require_osd_release': 'tentacle',
+    'have_local_config_map': True,
+})
+@mock.patch(
+    "cephadm.module.CephadmOrchestrator.version",
+    new_callable=mock.PropertyMock,
+    return_value='ceph version 19.3.0-0 (hash)',
+)
+@mock.patch("cephadm.module.HostCache.get_daemons_by_service")
+@mock.patch("cephadm.module.HostCache._get_daemons")
+@mock.patch("cephadm.module.HostCache.get_daemons")
+def test_do_upgrade_nvmeof_respects_upgrade_filters(
+    get_daemons: mock.MagicMock,
+    _get_daemons: mock.MagicMock,
+    get_daemons_by_service: mock.MagicMock,
+    _version: mock.MagicMock,
+    _get: mock.MagicMock,
+    get_active_mgr_digests: mock.MagicMock,
+    _set_container_image: mock.MagicMock,
+    _check_mon_command: mock.MagicMock,
+    _lookup_release_name: mock.MagicMock,
+    _get_distinct_container_image_settings: mock.MagicMock,
+    _update_upgrade_progress: mock.MagicMock,
+    _complete_mds_upgrade: mock.MagicMock,
+    _complete_osd_upgrade: mock.MagicMock,
+    _set_container_images: mock.MagicMock,
+    _handle_need_upgrade_self: mock.MagicMock,
+    _upgrade_daemons: mock.MagicMock,
+    daemon_types: Optional[List[str]],
+    services: Optional[List[str]],
+    hosts: Optional[List[str]],
+    expected: List[str],
+    cephadm_module: CephadmOrchestrator,
+) -> None:
+    # nvmeof is redeployed once every ceph image daemon is upgraded, but that
+    # must still happen inside the --daemon-types/--services/--hosts filters of
+    # the running staggered pass, not on every nvmeof daemon in the cluster
+    target_digest = 'new_image@repo_digest'
+    get_active_mgr_digests.return_value = [target_digest]
+    # ceph-exporter is the last ceph image type of the upgrade order and is
+    # already fully upgraded, so the nvmeof redeploy gate is open
+    daemons = _gateway_daemons('ceph-exporter', 1, 2, digest=target_digest)
+    # nvmeof runs its own image, so it only ever needs a redeploy: it is on the
+    # "correct" image but was deployed by the pre-upgrade mgr
+    daemons += _gateway_daemons('nvmeof', 1, 2)
+    get_daemons.return_value = daemons
+    _get_daemons.return_value = daemons
+    get_daemons_by_service.side_effect = \
+        lambda service: [d for d in daemons if d.service_name() == service]
+
+    cephadm_module.upgrade.upgrade_state = UpgradeState(
+        'target_image',
+        '0',
+        target_id='image_id',
+        target_digests=[target_digest],
+        target_version='19.3.0-0',
+        daemon_types=daemon_types,
+        services=services,
+        hosts=hosts,
+    )
+
+    cephadm_module.upgrade._do_upgrade()
+
+    upgraded = [d[0].name() for c in _upgrade_daemons.call_args_list for d in c.args[0]]
+    assert upgraded == expected
+
+
 @pytest.mark.parametrize("current_version, use_tags, show_all_versions, tags, result",
                          [
                              # several candidate versions (from different major versions)
@@ -2892,3 +3059,171 @@ def test_do_upgrade_persists_skipped_health_warning_mutes(
     cephadm_module.upgrade._do_upgrade()
 
     _mute_upgrade_related_health_warnings.assert_called_once_with()
+
+
+@mock.patch(
+    "cephadm.serve.CephadmServe._run_cephadm",
+    _run_cephadm('{}'),
+)
+def test_upgrade_nvmeof_disables_redeploys_and_reenables(
+    cephadm_module: CephadmOrchestrator,
+):
+    from mgr_module import HandleCommandResult
+
+    daemon = DaemonDescription(
+        daemon_type='nvmeof',
+        daemon_id='testpool.testgroup.host1.abc',
+        hostname='host1',
+        status=DaemonDescriptionStatus.running,
+    )
+
+    spec = NvmeofServiceSpec(
+        service_id='testpool.testgroup',
+        pool='testpool',
+        group='testgroup',
+    )
+
+    cephadm_module.upgrade.upgrade_state = UpgradeState(
+        'target_image',
+        0,
+    )
+
+    nvmeof_service = mock.MagicMock()
+    nvmeof_service.check_and_disable_gateway.return_value = (
+        HandleCommandResult(0, '', ''),
+        True,
+    )
+    nvmeof_service.enable_gateway.return_value = (
+        HandleCommandResult(0, '', '')
+    )
+
+    with with_host(cephadm_module, 'host1'):
+        with mock.patch.dict(
+            cephadm_module.spec_store.all_specs,
+            {
+                spec.service_name(): spec,
+            },
+        ), mock.patch(
+            'cephadm.upgrade.service_registry.get_service',
+            return_value=nvmeof_service,
+        ), mock.patch.object(
+            cephadm_module.upgrade,
+            '_rotate_mgr_mon_auth_keys',
+        ), mock.patch.object(
+            cephadm_module,
+            '_daemon_action',
+        ) as mock_daemon_action, mock.patch(
+            "cephadm.serve.CephadmServe._run_cephadm",
+            _run_cephadm(json.dumps({
+                'repo_digests': [
+                    'target_image@sha256:test',
+                ],
+            })),
+        ):
+            cephadm_module.upgrade._upgrade_daemons(
+                [(daemon, False)],
+                'target_image',
+                ['target_image@sha256:test'],
+            )
+
+    nvmeof_service.check_and_disable_gateway.assert_called_once_with(
+        daemon
+    )
+
+    mock_daemon_action.assert_called_once()
+
+    daemon_spec = mock_daemon_action.call_args.args[0]
+
+    assert daemon_spec.name() == daemon.name()
+    assert mock_daemon_action.call_args.args[1] == 'redeploy'
+    assert (
+        mock_daemon_action.call_args.kwargs['image']
+        == 'target_image'
+    )
+
+    nvmeof_service.enable_gateway.assert_called_once_with(
+        daemon
+    )
+
+    assert (
+        daemon.name()
+        not in cephadm_module.upgrade._nvmeof_disabled_daemons
+    )
+
+
+@mock.patch(
+    "cephadm.serve.CephadmServe._run_cephadm",
+    _run_cephadm('{}'),
+)
+def test_upgrade_nvmeof_not_safe_does_not_redeploy(
+    cephadm_module: CephadmOrchestrator,
+):
+    from mgr_module import HandleCommandResult
+
+    daemon = DaemonDescription(
+        daemon_type='nvmeof',
+        daemon_id='testpool.testgroup.host1.abc',
+        hostname='host1',
+        status=DaemonDescriptionStatus.running,
+    )
+
+    spec = NvmeofServiceSpec(
+        service_id='testpool.testgroup',
+        pool='testpool',
+        group='testgroup',
+    )
+
+    cephadm_module.upgrade.upgrade_state = UpgradeState(
+        'target_image',
+        0,
+    )
+
+    nvmeof_service = mock.MagicMock()
+    nvmeof_service.check_and_disable_gateway.return_value = (
+        HandleCommandResult(
+            -errno.EBUSY,
+            '',
+            'not safe to stop nvmeof gateway',
+        ),
+        False,
+    )
+
+    with with_host(cephadm_module, 'host1'):
+        with mock.patch.dict(
+            cephadm_module.spec_store.all_specs,
+            {
+                spec.service_name(): spec,
+            },
+        ), mock.patch(
+            'cephadm.upgrade.service_registry.get_service',
+            return_value=nvmeof_service,
+        ), mock.patch.object(
+            cephadm_module.upgrade,
+            '_rotate_mgr_mon_auth_keys',
+        ), mock.patch.object(
+            cephadm_module,
+            '_daemon_action',
+        ) as mock_daemon_action, mock.patch(
+            "cephadm.serve.CephadmServe._run_cephadm",
+            _run_cephadm(json.dumps({
+                'repo_digests': [
+                    'target_image@sha256:test',
+                ],
+            })),
+        ):
+            cephadm_module.upgrade._upgrade_daemons(
+                [(daemon, False)],
+                'target_image',
+                ['target_image@sha256:test'],
+            )
+
+    nvmeof_service.check_and_disable_gateway.assert_called_once_with(
+        daemon
+    )
+    mock_daemon_action.assert_not_called()
+    nvmeof_service.enable_gateway.assert_not_called()
+
+    assert (
+        daemon.name()
+        not in cephadm_module.upgrade._nvmeof_disabled_daemons
+    )

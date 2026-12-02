@@ -693,9 +693,8 @@
       </div>
       <!--Enable Disable Bandwidth -->
       <cd-nfs-rate-limit-form
-        [action]="action"
         [isEdit]="isEdit"
-        [type]="'export'"
+        [type]="nfsType.export"
         (emitErrors)="childCompErrorHandler($event)"
         [clusterDataConfig]="clusterAllConfig"
         [exportDataConfig]="exportAllConfig"

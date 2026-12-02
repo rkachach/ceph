@@ -15,7 +15,7 @@ export interface DetailItem {
 @Component({
   selector: 'cd-details-card',
   templateUrl: './details-card.component.html',
-  styleUrl: './details-card.component.scss',
+  styleUrls: ['./details-card.component.scss'],
   standalone: false
 })
 export class DetailsCardComponent {

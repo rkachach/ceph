@@ -61,8 +61,9 @@ from ceph.deployment.drive_group import DeviceSelection
 from ceph.utils import str_to_datetime, datetime_to_str, datetime_now
 from ceph.cryptotools.select import choose_crypto_caller
 from cephadm.serve import CephadmServe, _ceph_service_next_action
-from cephadm.services.cephadmservice import CephadmDaemonDeploySpec
 from cephadm.services.osd import OsdIdClaims
+from cephadm.serve import CephadmServe
+from cephadm.services.cephadmservice import CephadmDaemonDeploySpec, DaemonDeployContext
 from cephadm.http_server import CephadmHttpServer
 from cephadm.agent import CephadmAgentHelpers
 from cephadm.services.service_registry import service_registry
@@ -470,6 +471,17 @@ class CephadmOrchestrator(orchestrator.Orchestrator, MgrModule):
             'and with all hosts handled concurrently.'
         ),
         Option(
+            'parallel_upgrade_services',
+            type='str',
+            default='',
+            desc='Comma separated list of services (service types such as mds, or '
+            'service names such as mds.myfs) whose daemons are always upgraded in '
+            'parallel within an upgrade pass, ignoring max_parallel_daemon_upgrades. '
+            'Empty by default, in which case max_parallel_daemon_upgrades applies to '
+            'all services. Which daemons a pass picks up (ok-to-stop and similar '
+            'checks) is not affected.'
+        ),
+        Option(
             'max_gateway_upgrades_per_pass',
             type='int',
             default=16,
@@ -771,6 +783,7 @@ class CephadmOrchestrator(orchestrator.Orchestrator, MgrModule):
             self.max_osd_draining_count = 10
             self.max_parallel_osd_upgrades = 16
             self.max_parallel_daemon_upgrades = 1
+            self.parallel_upgrade_services = ''
             self.upgrade_osd_flags = 'noout,noscrub,nodeep-scrub'
             self.max_gateway_upgrades_per_pass = 16
             self.device_enhanced_scan = False
@@ -2422,6 +2435,11 @@ Then run the following:
             # wrong address so future operations use a fresh connection.
             if addr_changed:
                 self.ssh.reset_con(spec.hostname)
+            # The SSH failure in _check_valid_addr may have added the hostname
+            # to offline_hosts. Only undo that for hosts we never registered.
+            # An existing inventory host that just failed SSH should stay offline.
+            if spec.hostname not in self.inventory:
+                self.offline_hosts_remove(spec.hostname)
             raise
         if spec.addr == spec.hostname and ip_addr:
             spec.addr = ip_addr
@@ -3336,7 +3354,8 @@ Then run the following:
         # deploy a new keyring file
         if daemon_spec.daemon_type != 'osd':
             daemon_spec = service_registry.get_service(daemon_type_to_service(
-                daemon_spec.daemon_type)).prepare_create(daemon_spec)
+                daemon_spec.daemon_type)).prepare_create(
+                DaemonDeployContext(daemon_spec, self.spec_store.active_specs.get(daemon_spec.service_name)))
         with self.async_timeout_handler(daemon_spec.host, f'cephadm deploy ({daemon_spec.daemon_type} daemon)'):
             self.wait_async(CephadmServe(self)._create_daemon([daemon_spec], reconfig=True))
 
@@ -3427,12 +3446,14 @@ Then run the following:
             else:
                 svc_type = daemon_type_to_service(daemon_spec.daemon_type)
             if daemon_spec.daemon_type != 'osd':
-                daemon_spec = service_registry.get_service(svc_type).prepare_create(daemon_spec)
+                daemon_spec = service_registry.get_service(daemon_type_to_service(
+                    daemon_spec.daemon_type)).prepare_create(
+                    DaemonDeployContext(daemon_spec, self.spec_store.active_specs.get(daemon_spec.service_name)))
             else:
                 # for OSDs, we still need to update config, just not carry out the full
                 # prepare_create function
                 daemon_spec.final_config, daemon_spec.deps = self.osd_service.generate_config(
-                    daemon_spec)
+                    DaemonDeployContext(daemon_spec, self.spec_store.active_specs.get(daemon_spec.service_name)))
             with self.async_timeout_handler(daemon_spec.host, f'cephadm deploy ({daemon_spec.daemon_type} daemon)'):
                 successes, failures = self.wait_async(
                     CephadmServe(self)._create_daemon(
@@ -3448,13 +3469,8 @@ Then run the following:
                         return res[daemon_spec.name()]
                 raise OrchestratorError(f'Expected results for {daemon_spec.name()} but got {successes} and {failures}')
 
-        actions = {
-            'start': ['reset-failed', 'start'],
-            'stop': ['stop'],
-            'restart': ['reset-failed', 'restart'],
-        }
         name = daemon_spec.name()
-        for a in actions[action]:
+        for a in utils.UNIT_ACTIONS[action]:
             try:
                 with self.async_timeout_handler(daemon_spec.host, f'cephadm unit --name {name}'):
                     out, err, code = self.wait_async(CephadmServe(self)._run_cephadm(
@@ -3531,7 +3547,11 @@ Then run the following:
         self._daemon_action_set_image(action, image, d.daemon_type, d.daemon_id)
 
         self.log.info(f'Schedule {action} daemon {daemon_name}')
-        return self._schedule_daemon_action(daemon_name, action)
+        return self._schedule_daemon_action(
+            daemon_name,
+            action,
+            force=force,
+        )
 
     def daemon_is_self(self, daemon_type: str, daemon_id: str) -> bool:
         return daemon_type == 'mgr' and daemon_id == self.get_mgr_id()
@@ -3544,7 +3564,7 @@ Then run the following:
             self.cache.get_daemons_by_type('mgr')).container_image_digests
         return digests if digests else []
 
-    def _schedule_daemon_action(self, daemon_name: str, action: str) -> str:
+    def _schedule_daemon_action(self, daemon_name: str, action: str, force: bool = False) -> str:
         dd = self.cache.get_daemon(daemon_name)
         assert dd.daemon_type is not None
         assert dd.daemon_id is not None
@@ -3553,7 +3573,7 @@ Then run the following:
                 and not self.mgr_service.mgr_map_has_standby():
             raise OrchestratorError(
                 f'Unable to schedule redeploy for {daemon_name}: No standby MGRs')
-        self.cache.schedule_daemon_action(dd.hostname, dd.name(), action)
+        self.cache.schedule_daemon_action(dd.hostname, dd.name(), action, force=force)
         self.cache.save_host(dd.hostname)
         msg = "Scheduled to {} {} on host '{}'".format(action, daemon_name, dd.hostname)
         self._kick_serve_loop()
@@ -4173,9 +4193,17 @@ Then run the following:
         # as well. Currently it just ends up looping through and passing a length
         # one list of daemon specs. I'm ignoring it for now as we only use this
         # for manually adding daemons to unmanaged services
+
+        # Config generation historically uses the persisted service definition.
+        # The spec passed to daemon-add may contain only placement information, so
+        # keep using it for daemon placement/construction but pass the stored spec
+        # to prepare_create() for config and dependency generation.
+        service_spec = self.spec_store[spec.service_name()].spec
+
         @forall_hosts
-        def create_func_map(*args: Any) -> str:
-            daemon_spec = service_registry.get_service(daemon_type).prepare_create(*args)
+        def create_func_map(daemon_spec: CephadmDaemonDeploySpec) -> str:
+            daemon_spec = service_registry.get_service(daemon_type).prepare_create(
+                DaemonDeployContext(daemon_spec, service_spec))
             with self.async_timeout_handler(daemon_spec.host, f'cephadm deploy ({daemon_spec.daemon_type} daemon)'):
                 successes, failures = self.wait_async(CephadmServe(self)._create_daemon([daemon_spec]))
                 for res in [successes, failures]:
