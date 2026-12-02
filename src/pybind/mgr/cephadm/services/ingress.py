@@ -9,7 +9,7 @@ from ceph.deployment.utils import is_ipv6
 from mgr_util import build_url
 from cephadm import utils
 from orchestrator import OrchestratorError, DaemonDescription, DaemonDescriptionStatus
-from cephadm.services.cephadmservice import CephadmDaemonDeploySpec, CephService, CephadmService
+from cephadm.services.cephadmservice import CephadmDaemonDeploySpec, CephService, DaemonDeployContext
 from .service_registry import register_cephadm_service
 from cephadm.tlsobject_types import TLSCredentials
 from cephadm.schedule import get_placement_hosts
@@ -66,10 +66,24 @@ class IngressService(CephService):
         return any(p.hostname == hostname for p in queued_nfs)
 
     @classmethod
-    def get_dependencies(cls, mgr: "CephadmOrchestrator",
-                         spec: Optional[ServiceSpec] = None,
-                         daemon_type: Optional[str] = None,
-                         hostname: Optional[str] = None) -> List[str]:
+    def _include_tls_dependencies(
+        cls,
+        spec: Optional[ServiceSpec],
+        daemon_type: Optional[str] = None,
+    ) -> bool:
+        return (
+            daemon_type == 'haproxy'
+            and super()._include_tls_dependencies(spec, daemon_type)
+        )
+
+    @classmethod
+    def _get_service_dependencies(
+        cls,
+        mgr: "CephadmOrchestrator",
+        spec: Optional[ServiceSpec] = None,
+        daemon_type: Optional[str] = None,
+        hostname: Optional[str] = None,
+    ) -> List[str]:
         if daemon_type == 'haproxy':
             return IngressService.get_haproxy_dependencies(mgr, spec)
         elif daemon_type == 'keepalived':
@@ -99,9 +113,10 @@ class IngressService(CephService):
 
     def prepare_create(
             self,
-            daemon_spec: CephadmDaemonDeploySpec,
+            deploy_ctx: DaemonDeployContext,
     ) -> CephadmDaemonDeploySpec:
-        super().prepare_create(daemon_spec)
+        daemon_spec = deploy_ctx.daemon_spec
+        super().prepare_create(deploy_ctx)
         if daemon_spec.daemon_type == 'haproxy':
             return self.haproxy_prepare_create(daemon_spec)
         if daemon_spec.daemon_type == 'keepalived':
@@ -110,8 +125,9 @@ class IngressService(CephService):
 
     def generate_config(
             self,
-            daemon_spec: CephadmDaemonDeploySpec
+            deploy_ctx: DaemonDeployContext,
     ) -> Tuple[Dict[str, Any], List[str]]:
+        daemon_spec = deploy_ctx.daemon_spec
         if daemon_spec.daemon_type == 'haproxy':
             return self.haproxy_generate_config(daemon_spec)
         else:
@@ -171,8 +187,21 @@ class IngressService(CephService):
         deps.append(f'haproxy_log_target: {ingress_spec.haproxy_log_target}')
         deps.append(f'haproxy_log_level: {ingress_spec.haproxy_log_level}')
 
-        parent_deps = CephadmService.get_dependencies(mgr, spec)
-        return sorted(deps + parent_deps)
+        if ingress_spec.monitor_ssl:
+            deps.append(f'monitor_cert_source: {ingress_spec.monitor_cert_source}')
+            if (
+                ingress_spec.monitor_cert_source != MonitorCertSource.REUSE_SERVICE_CERT.value
+                and ingress_spec.monitor_ssl_cert
+                and ingress_spec.monitor_ssl_key
+            ):
+                deps.append(
+                    f'monitor_ssl_cert: {utils.config_hash(ingress_spec.monitor_ssl_cert)}'
+                )
+                deps.append(
+                    f'monitor_ssl_key: {utils.config_hash(ingress_spec.monitor_ssl_key)}'
+                )
+
+        return sorted(deps)
 
     def haproxy_generate_config(
             self,
@@ -372,7 +401,7 @@ class IngressService(CephService):
         if spec.haproxy_qat_support:
             final_config['qat_support'] = True
 
-        return final_config, self.get_haproxy_dependencies(self.mgr, spec)
+        return final_config, self.get_dependencies(self.mgr, spec, 'haproxy')
 
     def get_stats_certs(
         self,
@@ -640,7 +669,7 @@ class IngressService(CephService):
             }
         }
 
-        return config_file, self.get_keepalived_dependencies(self.mgr, spec)
+        return config_file, self.get_dependencies(self.mgr, spec, 'keepalived')
 
     def get_monitoring_details(self, service_name: str, host: str) -> Tuple[Optional[str], Optional[int]]:
         spec = cast(IngressSpec, self.mgr.spec_store[service_name].spec)

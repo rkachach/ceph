@@ -13,7 +13,7 @@ import orchestrator
 from ceph.cephadm.license_utils import get_license_acceptance_key_value_entry_name
 from cephadm.registry import Registry
 from cephadm.serve import CephadmServe
-from cephadm.services.cephadmservice import CephadmDaemonDeploySpec
+from cephadm.services.cephadmservice import CephadmDaemonDeploySpec, DaemonDeployContext
 from cephadm.utils import (
     ceph_release_to_major,
     name_to_config_section,
@@ -2353,13 +2353,14 @@ class CephadmUpgrade:
             try:
                 svc_type = daemon_type_to_service(daemon_spec.daemon_type)
                 if daemon_spec.daemon_type != 'osd':
-                    daemon_spec = service_registry.get_service(svc_type).prepare_create(daemon_spec)
+                    daemon_spec = service_registry.get_service(svc_type).prepare_create(
+                        DaemonDeployContext(daemon_spec, self.mgr.spec_store.active_specs.get(daemon_spec.service_name)))
                     prepared_daemon_specs.append(daemon_spec)
                 else:
                     # for OSDs, we still need to update config, just not carry out the full
                     # prepare_create function
                     daemon_spec.final_config, daemon_spec.deps = self.mgr.osd_service.generate_config(
-                        daemon_spec)
+                        DaemonDeployContext(daemon_spec, self.mgr.spec_store.active_specs.get(daemon_spec.service_name)))
                     prepared_daemon_specs.append(daemon_spec)
                 if daemon_spec.daemon_type in CEPH_IMAGE_TYPES:
                     self.mgr._daemon_action_set_image(
