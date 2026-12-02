@@ -1219,7 +1219,7 @@ int RGWRadosList::process_bucket(
 
   do {
     std::vector<rgw_bucket_dir_entry> result;
-    constexpr int64_t LIST_OBJS_MAX_ENTRIES = 100;
+    constexpr int64_t LIST_OBJS_MAX_ENTRIES = 1000;
     ret = list_op.list_objects(dpp, LIST_OBJS_MAX_ENTRIES, &result,
 			       NULL, &truncated, null_yield);
     if (ret == -ENOENT) {
