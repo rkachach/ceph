@@ -13,6 +13,7 @@ import { PipesModule } from '~/app/shared/pipes/pipes.module';
 
 import { ActionLabels, URLVerbs } from '~/app/shared/constants/app.constants';
 
+import { ContextComponent } from '~/app/core/context/context.component';
 import { SharedModule } from '~/app/shared/shared.module';
 import { PerformanceCounterModule } from '../performance-counter/performance-counter.module';
 import { RgwBucketDetailsComponent } from './rgw-bucket-details/rgw-bucket-details.component';
@@ -173,7 +174,8 @@ import { RgwAccountRoleFormComponent } from './rgw-account-role-form/rgw-account
     ComponentsModule,
     ContentSwitcherModule,
     NfsModule,
-    SmbModule
+    SmbModule,
+    ContextComponent
   ],
   exports: [
     RgwDaemonDetailsComponent,
