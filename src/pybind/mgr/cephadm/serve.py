@@ -27,7 +27,7 @@ import orchestrator
 from orchestrator import OrchestratorError, set_exception_subject, OrchestratorEvent, \
     DaemonDescriptionStatus, daemon_type_to_service
 from cephadm.inventory import CoredumpctlOverrides
-from cephadm.services.cephadmservice import CephadmDaemonDeploySpec
+from cephadm.services.cephadmservice import CephadmDaemonDeploySpec, DaemonDeployContext
 from cephadm.schedule import HostAssignment, HostSelector, DaemonPlacement
 from cephadm.autotune import MemoryAutotuner
 from cephadm.utils import (
@@ -764,7 +764,7 @@ class CephadmServe:
                     services_in_need_of_fencing.append((spec, rank_map))
                 for dd in daemons_to_redeploy:
                     daemon_spec = CephadmDaemonDeploySpec.from_daemon_description(dd)
-                    daemon_spec = service_registry.get_service(spec.service_type).prepare_create(daemon_spec)
+                    daemon_spec = service_registry.get_service(spec.service_type).prepare_create(DaemonDeployContext(daemon_spec, spec))
                     all_daemons_to_redeploy.append(daemon_spec)
             except Exception as e:
                 msg = f'Failed to apply {spec.service_name()} spec {spec}: {str(e)}'
@@ -1392,7 +1392,7 @@ class CephadmServe:
                 rank_generation=slot.rank_generation,
             )
             try:
-                daemon_spec = svc.prepare_create(daemon_spec)
+                daemon_spec = svc.prepare_create(DaemonDeployContext(daemon_spec, spec))
                 daemon_specs.append(daemon_spec)
             except (RuntimeError, OrchestratorError) as e:
                 msg = (f"Failed to prepare for creation of {slot.daemon_type}.{daemon_id} "
