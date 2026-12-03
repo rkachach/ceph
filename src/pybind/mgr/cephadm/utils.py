@@ -47,7 +47,7 @@ MONITORING_STACK_TYPES = ['node-exporter', 'prometheus',
                           'pushgateway']
 MGMT_GATEWAY_STACK_TYPES = ['mgmt-gateway', 'oauth2-proxy']
 INGRESS_TYPES = ['haproxy', 'keepalived']
-RESCHEDULE_FROM_OFFLINE_HOSTS_TYPES = ['haproxy', 'nfs', 'keepalived']
+RESCHEDULE_FROM_OFFLINE_HOSTS_TYPES = ['haproxy', 'nfs', 'keepalived', 'smb']
 
 # Daemon types that must be upgraded one at a time (serially).
 # osd/mds/mon use the mon ok-to-stop gate; ingress daemons have no
