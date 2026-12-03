@@ -4364,7 +4364,7 @@ class TestCephadmPlanReconfigRedeploy:
 
     @mock.patch("cephadm.serve.CephadmServe._run_cephadm", _run_cephadm('[]'))
     def test_plan_reconfig_on_extra_ceph_conf_update(self, cephadm_module: CephadmOrchestrator):
-        from ceph.utils import datetime_now, str_to_datetime
+        from ceph.utils import str_to_datetime
         from cephadm.services.service_registry import service_registry
         from cephadm import utils as ceph_utils
         from cephadm.module import CephadmOrchestrator as _Mod

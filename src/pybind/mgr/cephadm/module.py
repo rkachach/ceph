@@ -62,7 +62,6 @@ from ceph.utils import str_to_datetime, datetime_to_str, datetime_now
 from ceph.cryptotools.select import choose_crypto_caller
 from cephadm.serve import CephadmServe, _ceph_service_next_action
 from cephadm.services.osd import OsdIdClaims
-from cephadm.serve import CephadmServe
 from cephadm.services.cephadmservice import CephadmDaemonDeploySpec, DaemonDeployContext
 from cephadm.http_server import CephadmHttpServer
 from cephadm.agent import CephadmAgentHelpers
@@ -3441,10 +3440,6 @@ Then run the following:
             if action == 'restart':
                 action = 'redeploy'  # to ensure proper behavior since we want redeploy
         if action == 'redeploy' or action == 'reconfig':
-            if spec:
-                svc_type = spec.service_type
-            else:
-                svc_type = daemon_type_to_service(daemon_spec.daemon_type)
             if daemon_spec.daemon_type != 'osd':
                 daemon_spec = service_registry.get_service(daemon_type_to_service(
                     daemon_spec.daemon_type)).prepare_create(
