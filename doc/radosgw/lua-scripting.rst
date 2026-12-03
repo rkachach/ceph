@@ -27,15 +27,36 @@ By default, the execution of a Lua script is limited to a maximum runtime of 100
 
 .. warning:: Disabling the runtime limit may result in unbounded script execution, which can lead to excessive resource consumption and potentially impact the RADOS Gateway's availability.
 
-By default, all Lua standard libraries are available in the script, however, in order to allow for additional Lua modules to be used in the script, we support adding packages to an allowlist:
+By default, all Lua standard libraries are available in the script, except for ``os.exit``.
 
-- Make sure that the ``luarocks`` package manager is installed on the host.
-- Adding a Lua package to the allowlist, or removing a package from it does not install or remove it. For the changes to take effect a "reload" command should be called.
-- In addition all packages in the allowlist are being re-installed using the luarocks package manager on radosgw restart.
-- To add a package that contains C source code that needs to be compiled, use the ``--allow-compilation`` flag. In this case a C compiler needs to be available on the host
-- Lua packages are installed in, and used from, a directory local to the radosgw. Meaning that Lua packages in the allowlist are separated from any Lua packages available on the host.
-  By default, this directory would be ``/tmp/luarocks/<entity name>``. Its prefix part (``/tmp/luarocks/``) could be set to a different location via the ``rgw_luarocks_location`` configuration parameter.
-  Note that this parameter should not be set to one of the default locations where luarocks install packages (e.g. ``$HOME/.luarocks``, ``/usr/lib64/lua``, ``/usr/share/lua``).
+If additional Lua modules are to be used in the script, the admin needs to install them explicitly. Use your host's package manager to install the luarocks package wherever RGW is running. Then use luarocks to install any additional Lua modules.
+
+When running Ceph inside containers, a custom container image must be built for the RGW daemon. Use your current Ceph container image as the base, and install luarocks along with any necessary Lua modules to create the new image. If your required Lua modules change in the future, you will need to generate another updated image. Redeploy the RGW daemon using this newly built version.
+
+
+An example Containerfile :
+
+.. code-block::
+
+  FROM quay.io/ceph/ceph:v20.1
+
+  USER root
+
+  RUN dnf install -y luarocks \
+    && dnf clean all
+
+  ## Install the Lua packages required by the scripts.
+  RUN luarocks install lua-cjson luasocket
+
+
+Build the new image
+
+::
+
+# podman build -f /path/to/Containerfile -t <my-image-name>:<tag>
+
+
+Redeploy the RGW daemon with the new image.
 
 
 .. toctree::
@@ -71,62 +92,6 @@ To remove the script:
 ::
 
    # radosgw-admin script rm --context={preRequest|postAuth|postRequest|background|getdata|putdata} [--tenant={tenant-name}]
-
-
-Package Management via CLI
---------------------------
-
-To add a package to the allowlist:
-
-::
-
-  # radosgw-admin script-package add --package={package name} [--allow-compilation]
-
-
-To add a specific version of a package to the allowlist:
-
-::
-
-  # radosgw-admin script-package add --package='{package name} {package version}' [--allow-compilation]
-
-
-* When adding a different version of a package which already exists in the list, the newly
-  added version will override the existing one.
-
-* When adding a package without a version specified, the latest version of the package
-  will be added.
-
-
-To remove a package from the allowlist:
-
-::
-
-  # radosgw-admin script-package rm --package={package name}
-
-
-To remove a specific version of a package from the allowlist:
-
-::
-
-  # radosgw-admin script-package rm --package='{package name} {package version}'
-
-
-* When removing a package without a version specified, any existing versions of the
-  package will be removed.
-
-
-To print the list of packages in the allowlist:
-
-::
-
-  # radosgw-admin script-package list
-
-
-To apply changes from the allowlist to all RGWs:
-
-::
-
-  # radosgw-admin script-package reload
 
 
 Context Free Functions
@@ -485,14 +450,16 @@ In the ``postrequest`` context we look at the metadata:
     RGWDebugLog("key=" .. k .. ", " .. "value=" .. v)
   end
 
+
 - Use modules to create Unix socket based, JSON encoded, "access log":
 
-First we should add the following packages to the allowlist:
+
+Install luarocks on your host system, then use luarocks to install the necessary Lua modules.
 
 ::
 
-  # radosgw-admin script-package add --package=lua-cjson --allow-compilation
-  # radosgw-admin script-package add --package=luasocket --allow-compilation
+  # luarocks install lua-cjson
+  # luarocks install luasocket
 
 
 Then, run a server to listen on the Unix socket. For example, use "netcat":
@@ -525,6 +492,7 @@ And last, do a restart for the radosgw and upload the following script to the ``
     assert(s:send(json.encode(msg).."\n"))
     assert(s:close())
   end
+
 
 
 - Trace only requests of specific bucket

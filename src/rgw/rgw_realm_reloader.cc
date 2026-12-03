@@ -193,7 +193,9 @@ void RGWRealmReloader::reload()
     env.lua.manager = env.driver->get_lua_manager(
         env.lua.manager->luarocks_path());
     if (env.driver->get_name() == "rados") {
+#ifdef WITH_RADOSGW_LUA_PACKAGES
       static_cast<rgw::sal::RadosLuaManager*>(env.lua.manager.get())->watch_reload(&dp);
+#endif
       if (env.lua.background) {
         env.lua.background->set_manager(env.lua.manager.get());
         env.lua.manager.get()->set_lua_background(env.lua.background);

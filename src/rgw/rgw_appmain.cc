@@ -631,7 +631,9 @@ void rgw::AppMain::init_lua()
     lua_background = std::make_unique<
       rgw::lua::Background>(dpp->get_cct(), env.lua.manager.get());
     env.lua.background = lua_background.get();
+#ifdef WITH_RADOSGW_LUA_PACKAGES
     static_cast<rgw::sal::RadosLuaManager*>(env.lua.manager.get())->watch_reload(dpp);
+#endif
     env.lua.manager.get()->set_lua_background(lua_background.get());
   }
 #endif
@@ -701,10 +703,11 @@ void rgw::AppMain::shutdown(std::function<void(void)> finalize_async_signals)
 #ifdef WITH_RADOSGW_RADOS
   pusher.reset();
   if (env.driver->get_name() == "rados") {
+#ifdef WITH_RADOSGW_LUA_PACKAGES
     if (g_conf().get_val<bool>("rgw_lua_enable"))
       static_cast<rgw::sal::RadosLuaManager*>(env.lua.manager.get())->
           unwatch_reload(dpp);
-
+#endif
     if (dedup_background) {
       dedup_background->unwatch_reload(dpp);
     }
