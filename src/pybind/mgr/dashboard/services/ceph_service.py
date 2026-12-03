@@ -179,18 +179,18 @@ class CephService(object):
         """Return pool_id -> {num_objects, num_bytes}, fetching from mgr if needed."""
         if pool_stats is not None:
             return pool_stats
-        pool_stats = {}
+        stats: Dict[int, Dict[str, Any]] = {}
         raw = mgr.get('pool_stats')
         if not isinstance(raw, dict):
-            return pool_stats
+            return stats
         for ps in raw.get('pool_stats', []):
             if 'poolid' not in ps:
                 continue
             try:
-                pool_stats[int(ps['poolid'])] = ps.get('stat_sum', {})
+                stats[int(ps['poolid'])] = ps.get('stat_sum', {})
             except (TypeError, ValueError):
                 continue
-        return pool_stats
+        return stats
 
     @classmethod
     def get_pool_migration_info(cls, pools=None, pool_stats=None):

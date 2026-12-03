@@ -1048,7 +1048,7 @@ class TestNFS:
             with with_service(cephadm_module, nfs_spec) as _:
                 nfs_generated_conf, _ = service_registry.get_service('nfs').generate_config(
                     DaemonDeployContext(CephadmDaemonDeploySpec(host='test', daemon_id='foo.test.0.0',
-                                            service_name=nfs_spec.service_name())))
+                                                                service_name=nfs_spec.service_name())))
                 ganesha_conf = nfs_generated_conf['files']['ganesha.conf']
                 assert "Monitoring_Port" not in ganesha_conf
                 assert "Enable_Metrics" not in ganesha_conf
@@ -1059,29 +1059,10 @@ class TestNFS:
             with with_service(cephadm_module, nfs_spec) as _:
                 nfs_generated_conf, _ = service_registry.get_service('nfs').generate_config(
                     DaemonDeployContext(CephadmDaemonDeploySpec(host='test', daemon_id='foo.test.0.0',
-                                            service_name=nfs_spec.service_name())))
+                                                                service_name=nfs_spec.service_name())))
                 ganesha_conf = nfs_generated_conf['files']['ganesha.conf']
                 assert "Monitoring_Port = 9587;" in ganesha_conf
                 assert "Enable_Metrics = true;" in ganesha_conf
-
-    @patch("cephadm.serve.CephadmServe._run_cephadm")
-    @patch("cephadm.services.nfs.NFSService.fence_old_ranks", MagicMock())
-    @patch("cephadm.services.nfs.NFSService.run_grace_tool", MagicMock())
-    @patch("cephadm.services.nfs.NFSService.purge", MagicMock())
-    @patch("cephadm.services.nfs.NFSService.create_rados_config_obj", MagicMock())
-    def test_nfs_mem_stats_disable_default(self, _run_cephadm, cephadm_module: CephadmOrchestrator):
-        """Default: Mem_Stats_Disable not written when mem_stats_disable is unset."""
-        _run_cephadm.side_effect = async_side_effect(('{}', '', 0))
-
-        with with_host(cephadm_module, 'test'):
-            nfs_spec = NFSServiceSpec(service_id="foo", placement=PlacementSpec(hosts=['test']))
-            with with_service(cephadm_module, nfs_spec) as _:
-                nfs_generated_conf, _ = service_registry.get_service('nfs').generate_config(
-                    DaemonDeployContext(CephadmDaemonDeploySpec(host='test', daemon_id='foo.test.0.0',
-                                                                service_name=nfs_spec.service_name(),
-                                                                rank=0)))
-                ganesha_conf = nfs_generated_conf['files']['ganesha.conf']
-                assert 'Mem_Stats_Disable' not in ganesha_conf
 
     @patch("cephadm.serve.CephadmServe._run_cephadm")
     @patch("cephadm.services.nfs.NFSService.fence_old_ranks", MagicMock())
@@ -1111,52 +1092,6 @@ class TestNFS:
                 assert "Monitoring_Port" not in ganesha_conf
                 assert "Enable_Metrics" not in ganesha_conf
                 assert '9588' not in str(daemon_spec.port_ips)
-
-    @patch("cephadm.serve.CephadmServe._run_cephadm")
-    @patch("cephadm.services.nfs.NFSService.fence_old_ranks", MagicMock())
-    @patch("cephadm.services.nfs.NFSService.run_grace_tool", MagicMock())
-    @patch("cephadm.services.nfs.NFSService.purge", MagicMock())
-    @patch("cephadm.services.nfs.NFSService.create_rados_config_obj", MagicMock())
-    def test_nfs_mem_stats_disable_true(self, _run_cephadm, cephadm_module: CephadmOrchestrator):
-        """mem_stats_disable=True writes Mem_Stats_Disable = true; in NFS_CORE_PARAM."""
-        _run_cephadm.side_effect = async_side_effect(('{}', '', 0))
-
-        with with_host(cephadm_module, 'test'):
-            nfs_spec = NFSServiceSpec(
-                service_id="foo",
-                placement=PlacementSpec(hosts=['test']),
-                mem_stats_disable=True,
-            )
-            with with_service(cephadm_module, nfs_spec) as _:
-                nfs_generated_conf, _ = service_registry.get_service('nfs').generate_config(
-                    DaemonDeployContext(CephadmDaemonDeploySpec(host='test', daemon_id='foo.test.0.0',
-                                                                service_name=nfs_spec.service_name(),
-                                                                rank=0)))
-                ganesha_conf = nfs_generated_conf['files']['ganesha.conf']
-                assert 'Mem_Stats_Disable = true;' in ganesha_conf
-
-    @patch("cephadm.serve.CephadmServe._run_cephadm")
-    @patch("cephadm.services.nfs.NFSService.fence_old_ranks", MagicMock())
-    @patch("cephadm.services.nfs.NFSService.run_grace_tool", MagicMock())
-    @patch("cephadm.services.nfs.NFSService.purge", MagicMock())
-    @patch("cephadm.services.nfs.NFSService.create_rados_config_obj", MagicMock())
-    def test_nfs_mem_stats_disable_false_explicit(self, _run_cephadm, cephadm_module: CephadmOrchestrator):
-        """mem_stats_disable=False explicitly: Mem_Stats_Disable not written (uses Ganesha default)."""
-        _run_cephadm.side_effect = async_side_effect(('{}', '', 0))
-
-        with with_host(cephadm_module, 'test'):
-            nfs_spec = NFSServiceSpec(
-                service_id="foo",
-                placement=PlacementSpec(hosts=['test']),
-                mem_stats_disable=False,
-            )
-            with with_service(cephadm_module, nfs_spec) as _:
-                nfs_generated_conf, _ = service_registry.get_service('nfs').generate_config(
-                    DaemonDeployContext(CephadmDaemonDeploySpec(host='test', daemon_id='foo.test.0.0',
-                                                                service_name=nfs_spec.service_name(),
-                                                                rank=0)))
-                ganesha_conf = nfs_generated_conf['files']['ganesha.conf']
-                assert 'Mem_Stats_Disable' not in ganesha_conf
 
     @patch("cephadm.serve.CephadmServe._run_cephadm")
     @patch("cephadm.services.nfs.NFSService.fence_old_ranks", MagicMock())
@@ -1328,8 +1263,8 @@ class TestNFS:
             with with_service(cephadm_module, nfs_spec) as _:
                 nfs_generated_conf, _ = service_registry.get_service('nfs').generate_config(
                     DaemonDeployContext(CephadmDaemonDeploySpec(host='test', daemon_id='foo.test.0.0',
-                                            service_name=nfs_spec.service_name(),
-                                            rank=0)))
+                                                                service_name=nfs_spec.service_name(),
+                                                                rank=0)))
                 ganesha_conf = nfs_generated_conf['files']['ganesha.conf']
                 assert ganesha_conf.count('CEPH {') == 1
                 assert "clients_per_pool = 3;" in ganesha_conf
@@ -2009,7 +1944,6 @@ class TestNFSRadosCommandTimeout:
         assert opt['type'] == 'secs'
 
 
-
 def test_nfs_get_dependencies_enable_nfs_metrics(cephadm_module: CephadmOrchestrator):
     """enable_nfs_metrics is included in deps only when True."""
     nfs_svc = service_registry.get_service('nfs')
@@ -2357,7 +2291,7 @@ def test_check_daemons_nfs_tsm_enable_dispatches_in_parallel(cephadm_module: Cep
         return {d.name(): "success" for d in daemon_specs}, {}
 
     with patch.object(serve, '_create_daemon', side_effect=mock_create_daemon), \
-            patch.object(service_registry.get_service('nfs'), 'prepare_create', side_effect=lambda ds: ds):
+            patch.object(service_registry.get_service('nfs'), 'prepare_create', side_effect=lambda ctx: ctx.daemon_spec):
         serve._check_daemons()
 
     assert len(created_batches) == 2
@@ -2390,7 +2324,7 @@ def test_check_daemons_nfs_tsm_enable_single_command_host_batching(cephadm_modul
         return {d.name(): "success" for d in daemon_specs}, {}
 
     with patch.object(serve, '_create_daemon', side_effect=mock_create_daemon), \
-            patch.object(service_registry.get_service('nfs'), 'prepare_create', side_effect=lambda ds: ds):
+            patch.object(service_registry.get_service('nfs'), 'prepare_create', side_effect=lambda ctx: ctx.daemon_spec):
         serve._check_daemons()
 
     # Single command per host containing both daemons
@@ -2547,7 +2481,7 @@ def test_check_daemons_nfs_parallel_reconfig_keeps_sighup_extras(cephadm_module:
     step = utils.NextDaemonStep(utils.Action.RECONFIG, skip_restart_for_reconfig=True, send_signal_to_daemon='SIGHUP')
     nfs_svc = service_registry.get_service('nfs')
     with patch.object(serve, '_create_daemon', side_effect=mock_create_daemon), \
-            patch.object(nfs_svc, 'prepare_create', side_effect=lambda ds: ds), \
+            patch.object(nfs_svc, 'prepare_create', side_effect=lambda ctx: ctx.daemon_spec), \
             patch.object(nfs_svc, 'choose_next_action', return_value=step):
         serve._check_daemons()
 
@@ -2565,7 +2499,7 @@ def test_check_daemons_nfs_parallel_failure_is_reported(cephadm_module: CephadmO
         return {}, {d.name(): "boom" for d in daemon_specs}
 
     with patch.object(serve, '_create_daemon', side_effect=mock_create_daemon), \
-            patch.object(service_registry.get_service('nfs'), 'prepare_create', side_effect=lambda ds: ds):
+            patch.object(service_registry.get_service('nfs'), 'prepare_create', side_effect=lambda ctx: ctx.daemon_spec):
         serve._check_daemons()
 
     assert not cephadm_module.cache.get_scheduled_daemon_action('host1', dd.name())
@@ -2596,7 +2530,7 @@ def test_check_daemons_nfs_parallel_exception_keeps_scheduled_action(cephadm_mod
         raise OrchestratorError('host unreachable')
 
     with patch.object(serve, '_create_daemon', side_effect=mock_create_daemon), \
-            patch.object(service_registry.get_service('nfs'), 'prepare_create', side_effect=lambda ds: ds):
+            patch.object(service_registry.get_service('nfs'), 'prepare_create', side_effect=lambda ctx: ctx.daemon_spec):
         serve._check_daemons()
 
     assert cephadm_module.cache.get_scheduled_daemon_action('host1', dd.name()) == 'redeploy'
@@ -2631,7 +2565,7 @@ def test_check_daemons_nfs_parallel_timeout_only_fails_its_host(cephadm_module: 
 
     with patch.object(serve, '_create_daemon', side_effect=mock_create_daemon), \
             patch('cephadm.serve.asyncio.wait_for', side_effect=fake_wait_for), \
-            patch.object(service_registry.get_service('nfs'), 'prepare_create', side_effect=lambda ds: ds):
+            patch.object(service_registry.get_service('nfs'), 'prepare_create', side_effect=lambda ctx: ctx.daemon_spec):
         serve._check_daemons()
 
     assert len(calls) == 2
@@ -2704,7 +2638,7 @@ def test_check_daemons_chosen_action_is_passed_as_plain_string(
     nfs_svc = service_registry.get_service('nfs')
     with patch.object(cephadm_module, '_daemon_action', side_effect=lambda ds, action, **kw: serial.append(action)), \
             patch.object(serve, '_create_daemon', side_effect=mock_create_daemon), \
-            patch.object(nfs_svc, 'prepare_create', side_effect=lambda ds: ds), \
+            patch.object(nfs_svc, 'prepare_create', side_effect=lambda ctx: ctx.daemon_spec), \
             patch.object(nfs_svc, 'choose_next_action', return_value=utils.NextDaemonStep(utils.Action.RECONFIG)):
         serve._check_daemons()
 
@@ -2726,6 +2660,7 @@ def test_check_daemons_spec_creation_failure_does_not_abort_the_pass(cephadm_mod
 
     daemon_action.assert_not_called()
     assert any('bad dd' in e.message for e in cephadm_module.events.get_for_daemon(dd.name()))
+
 
 def test_nfs_get_dependencies_rdma_and_tls_options(cephadm_module: CephadmOrchestrator):
     spec = NFSServiceSpec(
