@@ -89,3 +89,15 @@ if(WITH_MGR_DASHBOARD_FRONTEND)
 
   add_ceph_test(mgr-dashboard-smoke.sh ${CMAKE_CURRENT_SOURCE_DIR}/mgr-dashboard-smoke.sh)
 endif(WITH_MGR_DASHBOARD_FRONTEND)
+
+# ceph_test_mgr_open_daemon_name
+# Sends an MMgrOpen with JSON special characters in daemon_name. Driven by
+# qa/workunits/mgr/test_mgr_open_daemon_name.sh. Ships in the ceph-test package.
+add_executable(ceph_test_mgr_open_daemon_name
+  test_mgr_open_daemon_name.cc)
+target_link_libraries(ceph_test_mgr_open_daemon_name
+  global
+  ceph-common)
+install(TARGETS ceph_test_mgr_open_daemon_name
+  DESTINATION ${CMAKE_INSTALL_BINDIR})
+

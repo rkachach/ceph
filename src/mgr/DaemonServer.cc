@@ -541,19 +541,32 @@ void DaemonServer::fetch_missing_metadata(const DaemonKey& key,
   if (!daemon_state.is_updating(key) &&
       (key.type == "osd" || key.type == "mds" || key.type == "mon")) {
     std::ostringstream oss;
-    auto c = new MetadataUpdate(daemon_state, key);
+    JSONFormatter jf;
+    jf.open_object_section("cmd");
     if (key.type == "osd") {
-      oss << "{\"prefix\": \"osd metadata\", \"id\": "
-	  << key.name<< "}";
+      std::string err;
+      int64_t id = strict_strtoll(key.name, 10, &err);
+      if (!err.empty() || id < 0) {
+	dout(1) << "invalid osd id in " << key << ", not fetching metadata"
+		<< dendl;
+	return;
+      }
+      jf.dump_string("prefix", "osd metadata");
+      jf.dump_int("id", id);
     } else if (key.type == "mds") {
-      c->set_default("addr", stringify(addr));
-      oss << "{\"prefix\": \"mds metadata\", \"who\": \""
-	  << key.name << "\"}";
+      jf.dump_string("prefix", "mds metadata");
+      jf.dump_string("who", key.name);
     } else if (key.type == "mon") {
-      oss << "{\"prefix\": \"mon metadata\", \"id\": \""
-	  << key.name << "\"}";
+      jf.dump_string("prefix", "mon metadata");
+      jf.dump_string("id", key.name);
     } else {
       ceph_abort();
+    }
+    jf.close_section();
+    jf.flush(oss);
+    auto c = new MetadataUpdate(daemon_state, key);
+    if (key.type == "mds") {
+      c->set_default("addr", stringify(addr));
     }
     monc->start_mon_command({oss.str()}, {}, &c->outbl, &c->outs, c);
   }
