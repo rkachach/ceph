@@ -24,6 +24,7 @@ from ceph.deployment.hostspec import HostSpec
 from cephadm import CephadmOrchestrator
 from cephadm.serve import CephadmServe
 from cephadm.tests.fixtures import with_host, wait, async_side_effect
+from cephadm.utils import cephadmNoImage
 from orchestrator import OrchestratorError
 
 
@@ -338,7 +339,8 @@ class TestSSHConnectionReset:
         assert ssh.cons['host1'] is other
 
     @pytest.mark.parametrize('exc', [
-        asyncssh.ChannelOpenError(1, '', ''),  # not recoverable
+        # DS retries ChannelOpenError codes 1, 2 and 4 (CHANNEL_OPEN_RECOVERABLE_CODES)
+        asyncssh.ChannelOpenError(3, '', ''),  # not recoverable
         asyncssh.ProcessError(env='', command='', subsystem='', exit_status=1,
                               exit_signal='', returncode=1, stdout='', stderr=''),
         Exception('boom'),
