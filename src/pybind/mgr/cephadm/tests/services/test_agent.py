@@ -61,7 +61,7 @@ class TestAgent:
 
 def test_agent_get_dependencies():
     from unittest.mock import MagicMock
-    from cephadm.services.cephadmservice import CephadmAgent
+    from cephadm.services.agent import CephadmAgent
 
     mgr = MagicMock()
     mgr.http_server.agent.server_port = 7150

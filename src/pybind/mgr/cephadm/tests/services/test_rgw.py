@@ -2,7 +2,8 @@ import pytest
 from unittest.mock import patch, MagicMock
 
 from orchestrator import OrchestratorError
-from cephadm.services.cephadmservice import CephadmDaemonDeploySpec, DaemonDeployContext, RgwService
+from cephadm.services.cephadmservice import CephadmDaemonDeploySpec, DaemonDeployContext
+from cephadm.services.rgw import RgwService
 from cephadm.services.service_registry import service_registry
 from cephadm.module import CephadmOrchestrator
 from ceph.deployment.service_spec import RGWSpec, CertificateSource, PlacementSpec
@@ -736,9 +737,9 @@ class TestRGWService:
         assert deps1 == deps2
 
     @patch("cephadm.serve.CephadmServe._run_cephadm", _run_cephadm('{}'))
-    @patch("cephadm.services.cephadmservice.RgwService._get_pushgateway_url",
+    @patch("cephadm.services.rgw.RgwService._get_pushgateway_url",
            return_value='http://host1:9091')
-    @patch("cephadm.services.cephadmservice.RgwService._elected_metrics_push_daemon",
+    @patch("cephadm.services.rgw.RgwService._elected_metrics_push_daemon",
            return_value='rgw.foo.host1.0')
     def test_rgw_metrics_push_config(self, _mock_elected, _mock_pg_url,
                                      cephadm_module: CephadmOrchestrator):
@@ -769,9 +770,9 @@ class TestRGWService:
                 assert daemon_spec.final_config.get('metrics_push_target') is None
 
     @patch("cephadm.serve.CephadmServe._run_cephadm", _run_cephadm('{}'))
-    @patch("cephadm.services.cephadmservice.RgwService._get_pushgateway_url",
+    @patch("cephadm.services.rgw.RgwService._get_pushgateway_url",
            return_value='')
-    @patch("cephadm.services.cephadmservice.RgwService._elected_metrics_push_daemon",
+    @patch("cephadm.services.rgw.RgwService._elected_metrics_push_daemon",
            return_value='rgw.foo.host1.0')
     def test_rgw_metrics_push_no_pushgateway(self, _mock_elected, _mock_pg_url,
                                              cephadm_module: CephadmOrchestrator):
@@ -795,7 +796,7 @@ class TestRGWService:
                 assert daemon_spec.final_config.get('metrics_push_cleanup') is None
 
     @patch("cephadm.serve.CephadmServe._run_cephadm", _run_cephadm('{}'))
-    @patch("cephadm.services.cephadmservice.RgwService._get_pushgateway_url",
+    @patch("cephadm.services.rgw.RgwService._get_pushgateway_url",
            return_value='http://host1:9091')
     def test_rgw_metrics_push_election_only_elected_gets_config(
         self, _mock_pg_url, cephadm_module: CephadmOrchestrator
