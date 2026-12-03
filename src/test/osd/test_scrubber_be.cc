@@ -1223,6 +1223,7 @@ class TestPhantomScrubErrors : public TestTScrubberBe {
       "test_ec_profile",
       {{"k", "4"}, {"m", "2"}, {"plugin", "isa"},
        {"technique", "reed_sol_van"}, {"stripe_unit", "16384"}}},
+    true,  // ec_optimizations
     {shard_id_t{1}, shard_id_t{2}, shard_id_t{3}}
   };
 
