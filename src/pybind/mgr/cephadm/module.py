@@ -4873,7 +4873,7 @@ Then run the following:
                     to_reconfig.append(daemon.name())
                     continue
 
-                if _ceph_service_next_action(
+                if daemon.daemon_type and _ceph_service_next_action(
                         None, daemon.daemon_type, daemon.name(), self, last_config) == 'reconfig':
                     to_reconfig.append(daemon.name())
                     continue

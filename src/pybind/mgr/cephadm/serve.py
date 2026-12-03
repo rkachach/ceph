@@ -1876,7 +1876,7 @@ class CephadmServe:
                     if action in ('redeploy', 'reconfig'):
                         svc_type = spec.service_type if spec else daemon_type_to_service(daemon_spec.daemon_type)
                         try:
-                            daemon_spec = service_registry.get_service(svc_type).prepare_create(daemon_spec)
+                            daemon_spec = service_registry.get_service(svc_type).prepare_create(DaemonDeployContext(daemon_spec, spec))
                             key = (action == 'reconfig', skip_restart_for_reconfig, send_signal_to_daemon)
                             parallel_deploy_by_host[dd.hostname][key].append(daemon_spec)
                         except Exception as e:

@@ -2291,7 +2291,7 @@ def test_check_daemons_nfs_tsm_enable_dispatches_in_parallel(cephadm_module: Cep
         return {d.name(): "success" for d in daemon_specs}, {}
 
     with patch.object(serve, '_create_daemon', side_effect=mock_create_daemon), \
-            patch.object(service_registry.get_service('nfs'), 'prepare_create', side_effect=lambda ds: ds):
+            patch.object(service_registry.get_service('nfs'), 'prepare_create', side_effect=lambda ctx: ctx.daemon_spec):
         serve._check_daemons()
 
     assert len(created_batches) == 2
@@ -2324,7 +2324,7 @@ def test_check_daemons_nfs_tsm_enable_single_command_host_batching(cephadm_modul
         return {d.name(): "success" for d in daemon_specs}, {}
 
     with patch.object(serve, '_create_daemon', side_effect=mock_create_daemon), \
-            patch.object(service_registry.get_service('nfs'), 'prepare_create', side_effect=lambda ds: ds):
+            patch.object(service_registry.get_service('nfs'), 'prepare_create', side_effect=lambda ctx: ctx.daemon_spec):
         serve._check_daemons()
 
     # Single command per host containing both daemons
@@ -2481,7 +2481,7 @@ def test_check_daemons_nfs_parallel_reconfig_keeps_sighup_extras(cephadm_module:
     step = utils.NextDaemonStep(utils.Action.RECONFIG, skip_restart_for_reconfig=True, send_signal_to_daemon='SIGHUP')
     nfs_svc = service_registry.get_service('nfs')
     with patch.object(serve, '_create_daemon', side_effect=mock_create_daemon), \
-            patch.object(nfs_svc, 'prepare_create', side_effect=lambda ds: ds), \
+            patch.object(nfs_svc, 'prepare_create', side_effect=lambda ctx: ctx.daemon_spec), \
             patch.object(nfs_svc, 'choose_next_action', return_value=step):
         serve._check_daemons()
 
@@ -2499,7 +2499,7 @@ def test_check_daemons_nfs_parallel_failure_is_reported(cephadm_module: CephadmO
         return {}, {d.name(): "boom" for d in daemon_specs}
 
     with patch.object(serve, '_create_daemon', side_effect=mock_create_daemon), \
-            patch.object(service_registry.get_service('nfs'), 'prepare_create', side_effect=lambda ds: ds):
+            patch.object(service_registry.get_service('nfs'), 'prepare_create', side_effect=lambda ctx: ctx.daemon_spec):
         serve._check_daemons()
 
     assert not cephadm_module.cache.get_scheduled_daemon_action('host1', dd.name())
@@ -2530,7 +2530,7 @@ def test_check_daemons_nfs_parallel_exception_keeps_scheduled_action(cephadm_mod
         raise OrchestratorError('host unreachable')
 
     with patch.object(serve, '_create_daemon', side_effect=mock_create_daemon), \
-            patch.object(service_registry.get_service('nfs'), 'prepare_create', side_effect=lambda ds: ds):
+            patch.object(service_registry.get_service('nfs'), 'prepare_create', side_effect=lambda ctx: ctx.daemon_spec):
         serve._check_daemons()
 
     assert cephadm_module.cache.get_scheduled_daemon_action('host1', dd.name()) == 'redeploy'
@@ -2565,7 +2565,7 @@ def test_check_daemons_nfs_parallel_timeout_only_fails_its_host(cephadm_module: 
 
     with patch.object(serve, '_create_daemon', side_effect=mock_create_daemon), \
             patch('cephadm.serve.asyncio.wait_for', side_effect=fake_wait_for), \
-            patch.object(service_registry.get_service('nfs'), 'prepare_create', side_effect=lambda ds: ds):
+            patch.object(service_registry.get_service('nfs'), 'prepare_create', side_effect=lambda ctx: ctx.daemon_spec):
         serve._check_daemons()
 
     assert len(calls) == 2
@@ -2638,7 +2638,7 @@ def test_check_daemons_chosen_action_is_passed_as_plain_string(
     nfs_svc = service_registry.get_service('nfs')
     with patch.object(cephadm_module, '_daemon_action', side_effect=lambda ds, action, **kw: serial.append(action)), \
             patch.object(serve, '_create_daemon', side_effect=mock_create_daemon), \
-            patch.object(nfs_svc, 'prepare_create', side_effect=lambda ds: ds), \
+            patch.object(nfs_svc, 'prepare_create', side_effect=lambda ctx: ctx.daemon_spec), \
             patch.object(nfs_svc, 'choose_next_action', return_value=utils.NextDaemonStep(utils.Action.RECONFIG)):
         serve._check_daemons()
 
